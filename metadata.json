@@ -1,0 +1,6 @@
+{
+  "name": "Dynamic Island",
+  "description": "Premium iPhone 17 Pro Max Dynamic Island for Android with floating system overlay, media controls, charging animations, and smart notifications.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
