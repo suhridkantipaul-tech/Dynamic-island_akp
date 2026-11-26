@@ -15,23 +15,32 @@ class IslandPreferences(context: Context) {
     val settings: StateFlow<IslandSettings> = _settings.asStateFlow()
 
     private fun loadSettings(): IslandSettings {
+        val allowedSet = prefs.getStringSet(KEY_ALLOWED_NOTIF_PKGS, emptySet())?.toSet() ?: emptySet()
         return IslandSettings(
             isOverlayEnabled = prefs.getBoolean(KEY_OVERLAY_ENABLED, false),
+            hideIdlePill = prefs.getBoolean(KEY_HIDE_IDLE_PILL, false),
             xOffsetDp = prefs.getInt(KEY_X_OFFSET, 0),
-            yOffsetDp = prefs.getInt(KEY_Y_OFFSET, 12),
-            pillWidthDp = prefs.getInt(KEY_PILL_WIDTH, 125),
-            pillHeightDp = prefs.getInt(KEY_PILL_HEIGHT, 36),
-            cornerRadiusDp = prefs.getInt(KEY_CORNER_RADIUS, 18),
-            expandedWidthDp = prefs.getInt(KEY_EXPANDED_WIDTH, 360),
+            yOffsetDp = prefs.getInt(KEY_Y_OFFSET, 10),
+            pillWidthDp = prefs.getInt(KEY_PILL_WIDTH, 122),
+            pillHeightDp = prefs.getInt(KEY_PILL_HEIGHT, 34),
+            cornerRadiusDp = prefs.getInt(KEY_CORNER_RADIUS, 17),
+            expandedWidthDp = prefs.getInt(KEY_EXPANDED_WIDTH, 356),
             notchPosition = prefs.getString(KEY_NOTCH_POS, "Center") ?: "Center",
             animationSpeed = prefs.getString(KEY_ANIM_SPEED, "Apple Smooth") ?: "Apple Smooth",
             hapticEnabled = prefs.getBoolean(KEY_HAPTIC_ENABLED, true),
-            hapticStrength = prefs.getString(KEY_HAPTIC_STRENGTH, "Medium") ?: "Medium",
+            hapticStrength = prefs.getString(KEY_HAPTIC_STRENGTH, "Light") ?: "Light",
             autoCollapseSeconds = prefs.getInt(KEY_AUTO_COLLAPSE, 5),
             musicEnabled = prefs.getBoolean(KEY_FEAT_MUSIC, true),
-            chargingEnabled = prefs.getBoolean(KEY_FEAT_CHARGING, true),
-            notificationsEnabled = prefs.getBoolean(KEY_FEAT_NOTIFS, true),
+            showAlbumArt = prefs.getBoolean(KEY_SHOW_ALBUM_ART, true),
+            showWaveform = prefs.getBoolean(KEY_SHOW_WAVEFORM, true),
             callsEnabled = prefs.getBoolean(KEY_FEAT_CALLS, true),
+            hideCallerDetails = prefs.getBoolean(KEY_HIDE_CALLER_DETAILS, false),
+            notificationsEnabled = prefs.getBoolean(KEY_FEAT_NOTIFS, true),
+            privacyHideNotifContent = prefs.getBoolean(KEY_PRIVACY_HIDE_NOTIF, false),
+            filterNotificationApps = prefs.getBoolean(KEY_FILTER_NOTIF_APPS, false),
+            allowedNotificationPackages = allowedSet,
+            chargingEnabled = prefs.getBoolean(KEY_FEAT_CHARGING, true),
+            showDisconnectAlert = prefs.getBoolean(KEY_SHOW_DISCONNECT_ALERT, false),
             timerEnabled = prefs.getBoolean(KEY_FEAT_TIMER, true),
             volumeEnabled = prefs.getBoolean(KEY_FEAT_VOLUME, true),
             bluetoothEnabled = prefs.getBoolean(KEY_FEAT_BT, true),
@@ -42,6 +51,7 @@ class IslandPreferences(context: Context) {
     fun updateSettings(newSettings: IslandSettings) {
         prefs.edit().apply {
             putBoolean(KEY_OVERLAY_ENABLED, newSettings.isOverlayEnabled)
+            putBoolean(KEY_HIDE_IDLE_PILL, newSettings.hideIdlePill)
             putInt(KEY_X_OFFSET, newSettings.xOffsetDp)
             putInt(KEY_Y_OFFSET, newSettings.yOffsetDp)
             putInt(KEY_PILL_WIDTH, newSettings.pillWidthDp)
@@ -54,9 +64,16 @@ class IslandPreferences(context: Context) {
             putString(KEY_HAPTIC_STRENGTH, newSettings.hapticStrength)
             putInt(KEY_AUTO_COLLAPSE, newSettings.autoCollapseSeconds)
             putBoolean(KEY_FEAT_MUSIC, newSettings.musicEnabled)
-            putBoolean(KEY_FEAT_CHARGING, newSettings.chargingEnabled)
-            putBoolean(KEY_FEAT_NOTIFS, newSettings.notificationsEnabled)
+            putBoolean(KEY_SHOW_ALBUM_ART, newSettings.showAlbumArt)
+            putBoolean(KEY_SHOW_WAVEFORM, newSettings.showWaveform)
             putBoolean(KEY_FEAT_CALLS, newSettings.callsEnabled)
+            putBoolean(KEY_HIDE_CALLER_DETAILS, newSettings.hideCallerDetails)
+            putBoolean(KEY_FEAT_NOTIFS, newSettings.notificationsEnabled)
+            putBoolean(KEY_PRIVACY_HIDE_NOTIF, newSettings.privacyHideNotifContent)
+            putBoolean(KEY_FILTER_NOTIF_APPS, newSettings.filterNotificationApps)
+            putStringSet(KEY_ALLOWED_NOTIF_PKGS, HashSet(newSettings.allowedNotificationPackages))
+            putBoolean(KEY_FEAT_CHARGING, newSettings.chargingEnabled)
+            putBoolean(KEY_SHOW_DISCONNECT_ALERT, newSettings.showDisconnectAlert)
             putBoolean(KEY_FEAT_TIMER, newSettings.timerEnabled)
             putBoolean(KEY_FEAT_VOLUME, newSettings.volumeEnabled)
             putBoolean(KEY_FEAT_BT, newSettings.bluetoothEnabled)
@@ -68,6 +85,7 @@ class IslandPreferences(context: Context) {
 
     companion object {
         private const val KEY_OVERLAY_ENABLED = "overlay_enabled"
+        private const val KEY_HIDE_IDLE_PILL = "hide_idle_pill"
         private const val KEY_X_OFFSET = "x_offset"
         private const val KEY_Y_OFFSET = "y_offset"
         private const val KEY_PILL_WIDTH = "pill_width"
@@ -80,9 +98,16 @@ class IslandPreferences(context: Context) {
         private const val KEY_HAPTIC_STRENGTH = "haptic_strength"
         private const val KEY_AUTO_COLLAPSE = "auto_collapse"
         private const val KEY_FEAT_MUSIC = "feat_music"
-        private const val KEY_FEAT_CHARGING = "feat_charging"
-        private const val KEY_FEAT_NOTIFS = "feat_notifs"
+        private const val KEY_SHOW_ALBUM_ART = "show_album_art"
+        private const val KEY_SHOW_WAVEFORM = "show_waveform"
         private const val KEY_FEAT_CALLS = "feat_calls"
+        private const val KEY_HIDE_CALLER_DETAILS = "hide_caller_details"
+        private const val KEY_FEAT_NOTIFS = "feat_notifs"
+        private const val KEY_PRIVACY_HIDE_NOTIF = "privacy_hide_notif"
+        private const val KEY_FILTER_NOTIF_APPS = "filter_notif_apps"
+        private const val KEY_ALLOWED_NOTIF_PKGS = "allowed_notif_pkgs"
+        private const val KEY_FEAT_CHARGING = "feat_charging"
+        private const val KEY_SHOW_DISCONNECT_ALERT = "show_disconnect_alert"
         private const val KEY_FEAT_TIMER = "feat_timer"
         private const val KEY_FEAT_VOLUME = "feat_volume"
         private const val KEY_FEAT_BT = "feat_bt"

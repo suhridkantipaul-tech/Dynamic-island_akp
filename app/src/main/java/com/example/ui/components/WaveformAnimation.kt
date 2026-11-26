@@ -15,93 +15,115 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.ui.theme.AppleGreen
-import com.example.ui.theme.AppleTeal
 
 @Composable
 fun WaveformAnimation(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
-    barCount: Int = 4,
-    barWidth: Dp = 3.dp,
+    barCount: Int = 5,
+    barWidth: Dp = 2.5.dp,
     barSpacing: Dp = 2.dp,
-    maxHeight: Dp = 16.dp,
-    barColors: List<Color> = listOf(AppleGreen, AppleTeal)
+    maxHeight: Dp = 15.dp,
+    barColor: Color = Color(0xFFFA586A)
 ) {
+    val totalWidth = (barWidth * barCount) + (barSpacing * (barCount - 1))
+
+    if (!isPlaying) {
+        // Static resting bars when paused to consume zero animation CPU
+        Canvas(
+            modifier = modifier
+                .width(totalWidth)
+                .height(maxHeight)
+        ) {
+            val canvasHeight = size.height
+            val widthPx = barWidth.toPx()
+            val spacingPx = barSpacing.toPx()
+            val corner = CornerRadius(widthPx / 2f, widthPx / 2f)
+            val barH = widthPx * 1.4f
+            val top = (canvasHeight - barH) / 2f
+            for (i in 0 until barCount) {
+                drawRoundRect(
+                    color = barColor.copy(alpha = 0.45f),
+                    topLeft = Offset(i * (widthPx + spacingPx), top),
+                    size = Size(widthPx, barH),
+                    cornerRadius = corner
+                )
+            }
+        }
+        return
+    }
+
     val infiniteTransition = rememberInfiniteTransition(label = "waveform_anim")
 
     val h1 by infiniteTransition.animateFloat(
         initialValue = 0.25f,
-        targetValue = 0.95f,
+        targetValue = 0.90f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 420, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "h1"
     )
-
     val h2 by infiniteTransition.animateFloat(
         initialValue = 0.85f,
-        targetValue = 0.35f,
+        targetValue = 0.30f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 350, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 340, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "h2"
     )
-
     val h3 by infiniteTransition.animateFloat(
-        initialValue = 0.3f,
+        initialValue = 0.35f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 490, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "h3"
     )
-
     val h4 by infiniteTransition.animateFloat(
-        initialValue = 0.7f,
-        targetValue = 0.2f,
+        initialValue = 0.75f,
+        targetValue = 0.22f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 390, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "h4"
     )
+    val h5 by infiniteTransition.animateFloat(
+        initialValue = 0.30f,
+        targetValue = 0.80f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "h5"
+    )
 
-    val totalWidth = (barWidth * barCount) + (barSpacing * (barCount - 1))
+    val heights = listOf(h1, h2, h3, h4, h5)
 
     Canvas(
         modifier = modifier
             .width(totalWidth)
             .height(maxHeight)
     ) {
-        val heights = if (isPlaying) {
-            listOf(h1, h2, h3, h4)
-        } else {
-            listOf(0.3f, 0.3f, 0.3f, 0.3f)
-        }
-
         val canvasHeight = size.height
         val widthPx = barWidth.toPx()
         val spacingPx = barSpacing.toPx()
-        val cornerRadius = CornerRadius(widthPx / 2, widthPx / 2)
-
-        val gradient = Brush.verticalGradient(barColors)
+        val cornerRadius = CornerRadius(widthPx / 2f, widthPx / 2f)
 
         for (i in 0 until barCount) {
-            val scale = heights.getOrElse(i) { 0.4f }
+            val scale = heights[i % heights.size]
             val currentBarHeight = (canvasHeight * scale).coerceAtLeast(widthPx)
             val left = i * (widthPx + spacingPx)
             val top = (canvasHeight - currentBarHeight) / 2f
 
             drawRoundRect(
-                brush = gradient,
+                color = barColor,
                 topLeft = Offset(left, top),
                 size = Size(widthPx, currentBarHeight),
                 cornerRadius = cornerRadius

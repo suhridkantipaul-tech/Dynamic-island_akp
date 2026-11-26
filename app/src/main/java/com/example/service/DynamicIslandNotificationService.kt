@@ -1,16 +1,12 @@
 package com.example.service
 
 import android.app.Notification
-import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
-import android.media.MediaMetadata
-import android.media.session.MediaController
 import android.media.session.MediaSession
-import android.media.session.PlaybackState
 import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -20,11 +16,19 @@ import com.example.model.IslandEvent
 
 class DynamicIslandNotificationService : NotificationListenerService() {
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        IslandStateManager.getInstance(applicationContext).startSystemIntegrations()
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        IslandStateManager.getInstance(applicationContext).mediaRepository.stopObserving()
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val packageName = sbn.packageName ?: return
-
-        // Ignore our own notifications
         if (packageName == applicationContext.packageName) return
 
         val preferences = IslandPreferences.getInstance(applicationContext)
@@ -34,7 +38,7 @@ class DynamicIslandNotificationService : NotificationListenerService() {
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: return
 
-        // 1. Check for Media Session notification (Spotify, YouTube Music, etc.)
+        // 1. Route MediaSession notifications to MediaSessionRepository (never show duplicate popup)
         val mediaSessionToken = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
         } else {
@@ -42,49 +46,55 @@ class DynamicIslandNotificationService : NotificationListenerService() {
             extras.getParcelable(Notification.EXTRA_MEDIA_SESSION) as? MediaSession.Token
         }
 
-        if (mediaSessionToken != null && settings.musicEnabled) {
-            try {
-                val controller = MediaController(applicationContext, mediaSessionToken)
-                val metadata = controller.metadata
-                val playbackState = controller.playbackState
-
-                val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
-                    ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-                    ?: "Now Playing"
-                val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-                    ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-                    ?: "Music"
-                val isPlaying = playbackState?.state == PlaybackState.STATE_PLAYING
-                val duration = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 180_000L
-                val position = playbackState?.position ?: 0L
-
-                stateManager.postEvent(
-                    IslandEvent.Music(
-                        id = "music",
-                        title = title,
-                        artist = artist,
-                        isPlaying = isPlaying,
-                        progressMs = position,
-                        durationMs = if (duration > 0) duration else 180_000L
-                    ),
-                    autoExpand = false
-                )
-                return
-            } catch (_: Exception) {
-                // Fallback to normal notification processing
+        if (mediaSessionToken != null) {
+            if (settings.musicEnabled) {
+                stateManager.onMediaNotificationToken(mediaSessionToken)
             }
+            return
         }
 
-        // 2. Standard Incoming Notification
+        // 2. Route Call notifications (Dialer, WhatsApp, Telegram, Meet) to CallMonitor
+        val isCallNotification = notification.category == Notification.CATEGORY_CALL ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                extras.getString(Notification.EXTRA_TEMPLATE)?.contains("CallStyle") == true)
+
+        if (isCallNotification) {
+            if (settings.callsEnabled) {
+                val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                    ?: extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
+                    ?: ""
+                val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+                val callerPhoto = extractLargeIcon(notification)
+                stateManager.callMonitor.onCallNotificationPosted(
+                    key = sbn.key,
+                    notification = notification,
+                    title = title,
+                    text = text,
+                    photo = callerPhoto,
+                    hideCallerDetails = settings.hideCallerDetails
+                )
+            }
+            return
+        }
+
+        // 3. Standard Incoming Notifications
         if (!settings.notificationsEnabled) return
-        if (sbn.isOngoing) return // Don't interrupt for persistent background services
 
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-            ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-            ?: ""
+        // Filter out ongoing background services and group summaries
+        if (sbn.isOngoing) return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        if ((notification.flags and Notification.FLAG_LOCAL_ONLY) != 0 && packageName == "android") return
 
-        if (title.isBlank() && text.isBlank()) return
+        // Respect user-configured allowed app list when enabled
+        if (settings.filterNotificationApps && !settings.allowedNotificationPackages.contains(packageName)) {
+            return
+        }
+
+        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
+        val rawText = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.trim() ?: ""
+
+        if (rawTitle.isBlank() && rawText.isBlank()) return
 
         val pm = packageManager
         val appName = try {
@@ -94,56 +104,76 @@ class DynamicIslandNotificationService : NotificationListenerService() {
             packageName
         }
 
-        val appIcon = extractIconBitmap(notification, pm, packageName)
+        val appIcon = extractAppOrLargeIcon(notification, pm, packageName)
 
-        stateManager.postEvent(
-            IslandEvent.Notification(
-                id = "notif_${sbn.id}_${sbn.postTime}",
+        val displayTitle = if (settings.privacyHideNotifContent) appName else rawTitle.ifBlank { appName }
+        val displayText = if (settings.privacyHideNotifContent) "New notification" else rawText
+
+        stateManager.postNotificationIfUnique(
+            event = IslandEvent.Notification(
+                id = "notif_${sbn.key.hashCode()}",
+                notificationKey = sbn.key,
                 appName = appName,
                 packageName = packageName,
-                title = title.ifBlank { appName },
-                text = text,
+                title = displayTitle,
+                text = displayText,
                 appIcon = appIcon,
+                contentIntent = notification.contentIntent,
+                isPrivateRedacted = settings.privacyHideNotifContent,
                 postTime = sbn.postTime
             ),
-            autoExpand = true,
-            temporaryDurationMs = settings.autoCollapseSeconds * 1000L + 2000L
+            autoCollapseMs = settings.autoCollapseSeconds * 1000L + 1500L
         )
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val stateManager = IslandStateManager.getInstance(applicationContext)
-        stateManager.dismissEvent("notif_${sbn.id}_${sbn.postTime}")
+        stateManager.callMonitor.onCallNotificationRemoved(sbn.key)
+        stateManager.dismissEvent("notif_${sbn.key.hashCode()}")
     }
 
-    private fun extractIconBitmap(
-        notification: Notification,
-        pm: PackageManager,
-        packageName: String
-    ): Bitmap? {
+    private fun extractLargeIcon(notification: Notification): Bitmap? {
         return try {
-            // Try large icon first
-            val largeIcon = notification.getLargeIcon()
-            if (largeIcon != null) {
-                val drawable = largeIcon.loadDrawable(applicationContext)
-                return drawableToBitmap(drawable)
-            }
-            // Fallback to app icon
-            val appDrawable = pm.getApplicationIcon(packageName)
-            drawableToBitmap(appDrawable)
+            val largeIcon = notification.getLargeIcon() ?: return null
+            val drawable = largeIcon.loadDrawable(applicationContext)
+            drawableToBitmap(drawable, 128)
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun drawableToBitmap(drawable: Drawable?): Bitmap? {
+    private fun extractAppOrLargeIcon(
+        notification: Notification,
+        pm: PackageManager,
+        packageName: String
+    ): Bitmap? {
+        extractLargeIcon(notification)?.let { return it }
+        return try {
+            val appDrawable = pm.getApplicationIcon(packageName)
+            drawableToBitmap(appDrawable, 96)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun drawableToBitmap(drawable: Drawable?, targetMaxPx: Int): Bitmap? {
         if (drawable == null) return null
         if (drawable is BitmapDrawable && drawable.bitmap != null) {
-            return drawable.bitmap
+            val bmp = drawable.bitmap
+            if (bmp.width <= targetMaxPx && bmp.height <= targetMaxPx) return bmp
+            val ratio = minOf(targetMaxPx.toFloat() / bmp.width, targetMaxPx.toFloat() / bmp.height)
+            return Bitmap.createScaledBitmap(
+                bmp,
+                (bmp.width * ratio).toInt().coerceAtLeast(1),
+                (bmp.height * ratio).toInt().coerceAtLeast(1),
+                true
+            )
         }
-        val width = if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth else 96
-        val height = if (drawable.intrinsicHeight > 0) drawable.intrinsicHeight else 96
+        val width = (if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth else targetMaxPx)
+            .coerceAtMost(targetMaxPx)
+        val height = (if (drawable.intrinsicHeight > 0) drawable.intrinsicHeight else targetMaxPx)
+            .coerceAtMost(targetMaxPx)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         drawable.setBounds(0, 0, canvas.width, canvas.height)

@@ -1,13 +1,18 @@
 package com.example
 
 import android.content.Context
+import android.content.Intent
+import android.os.BatteryManager
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.IslandPreferences
 import com.example.manager.IslandStateManager
+import com.example.model.CallStatus
 import com.example.model.IslandEvent
 import com.example.model.IslandMode
+import com.example.receiver.SystemEventReceiver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,52 +31,136 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `preferences stores and updates custom notch calibration`() {
+    fun `preferences stores and updates calibration privacy and app filter`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = IslandPreferences.getInstance(context)
 
         val current = prefs.settings.value
         val updated = current.copy(
-            yOffsetDp = 22,
-            pillWidthDp = 130,
-            animationSpeed = "Apple Smooth"
+            yOffsetDp = 18,
+            pillWidthDp = 128,
+            hideIdlePill = true,
+            privacyHideNotifContent = true,
+            filterNotificationApps = true,
+            allowedNotificationPackages = setOf("com.whatsapp", "com.spotify.music")
         )
         prefs.updateSettings(updated)
 
         val stored = prefs.settings.value
-        assertEquals(22, stored.yOffsetDp)
-        assertEquals(130, stored.pillWidthDp)
-        assertEquals("Apple Smooth", stored.animationSpeed)
+        assertEquals(18, stored.yOffsetDp)
+        assertEquals(128, stored.pillWidthDp)
+        assertTrue(stored.hideIdlePill)
+        assertTrue(stored.privacyHideNotifContent)
+        assertTrue(stored.filterNotificationApps)
+        assertEquals(setOf("com.whatsapp", "com.spotify.music"), stored.allowedNotificationPackages)
     }
 
     @Test
-    fun `state manager handles music and charging events`() {
+    fun `state manager handles music, call priority, and deduplication`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val stateManager = IslandStateManager.getInstance(context)
+        val prefs = IslandPreferences.getInstance(context)
+        prefs.updateSettings(prefs.settings.value.copy(musicEnabled = true, callsEnabled = true, notificationsEnabled = true))
 
-        // Clear initial state
+        val stateManager = IslandStateManager.getInstance(context)
         stateManager.clearAllEvents()
         assertEquals(IslandMode.IDLE, stateManager.state.value.mode)
 
         // Post Music Event
         val musicEvent = IslandEvent.Music(
             id = "music",
-            title = "Starboy",
-            artist = "The Weeknd",
-            isPlaying = true
+            title = "Midnight City",
+            artist = "M83",
+            isPlaying = true,
+            durationMs = 240_000L
         )
         stateManager.postEvent(musicEvent, autoExpand = true)
-
         assertEquals(IslandMode.EXPANDED, stateManager.state.value.mode)
-        assertNotNull(stateManager.state.value.primaryEvent)
-        assertEquals("Starboy", (stateManager.state.value.primaryEvent as IslandEvent.Music).title)
+        assertEquals("Midnight City", (stateManager.state.value.primaryEvent as IslandEvent.Music).title)
 
-        // Collapse
+        // Higher-priority Incoming Call takes primary spot while Music becomes secondary
+        val callEvent = IslandEvent.IncomingCall(
+            callerName = "Alex",
+            status = CallStatus.INCOMING
+        )
+        stateManager.postEvent(callEvent, autoExpand = true)
+        assertTrue(stateManager.state.value.primaryEvent is IslandEvent.IncomingCall)
+        assertTrue(stateManager.state.value.secondaryEvent is IslandEvent.Music)
+
+        // Dismiss call -> returns to Split/Mini music
+        stateManager.dismissEvent("call")
+        assertTrue(stateManager.state.value.primaryEvent is IslandEvent.Music)
+        assertNull(stateManager.state.value.secondaryEvent)
+        assertEquals(IslandMode.MINI, stateManager.state.value.mode)
+
+        // Deduplicated notification
+        val notif1 = IslandEvent.Notification(
+            id = "notif_1",
+            notificationKey = "key_1",
+            appName = "Messages",
+            packageName = "com.google.android.apps.messaging",
+            title = "Sam",
+            text = "On my way"
+        )
+        stateManager.postNotificationIfUnique(notif1, autoCollapseMs = 4000L)
+        assertEquals(IslandMode.EXPANDED, stateManager.state.value.mode)
+        assertTrue(stateManager.state.value.primaryEvent is IslandEvent.Notification)
+
+        stateManager.collapseIsland()
+        assertEquals(IslandMode.SPLIT, stateManager.state.value.mode)
+
+        // Posting identical notification within 4s does not re-expand
+        stateManager.postNotificationIfUnique(notif1, autoCollapseMs = 4000L)
+        assertEquals(IslandMode.SPLIT, stateManager.state.value.mode)
+
+        stateManager.clearAllEvents()
+        assertEquals(IslandMode.IDLE, stateManager.state.value.mode)
+    }
+
+    @Test
+    fun `system event receiver debounces battery sticky broadcast and reacts to charging transition`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val stateManager = IslandStateManager.getInstance(context)
+        stateManager.clearAllEvents()
+
+        val receiver = SystemEventReceiver()
+
+        // First broadcast records baseline (discharging 72%) without triggering popup
+        val dischargingIntent = Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+            putExtra(BatteryManager.EXTRA_LEVEL, 72)
+            putExtra(BatteryManager.EXTRA_SCALE, 100)
+            putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+            putExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        }
+        receiver.onReceive(context, dischargingIntent)
+        assertEquals(IslandMode.IDLE, stateManager.state.value.mode)
+
+        // Plugged in transition triggers Charging Island
+        val chargingIntent = Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+            putExtra(BatteryManager.EXTRA_LEVEL, 72)
+            putExtra(BatteryManager.EXTRA_SCALE, 100)
+            putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_CHARGING)
+            putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_AC)
+        }
+        receiver.onReceive(context, chargingIntent)
+        assertEquals(IslandMode.EXPANDED, stateManager.state.value.mode)
+        val chargingEvent = stateManager.state.value.primaryEvent as? IslandEvent.Charging
+        assertNotNull(chargingEvent)
+        assertEquals(72, chargingEvent?.batteryPct)
+        assertTrue(chargingEvent?.isCharging == true)
+
+        // Subsequent 73% tick does not re-expand after collapse
         stateManager.collapseIsland()
         assertEquals(IslandMode.MINI, stateManager.state.value.mode)
 
-        // Dismiss
-        stateManager.dismissEvent("music")
-        assertEquals(IslandMode.IDLE, stateManager.state.value.mode)
+        val nextPctIntent = Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+            putExtra(BatteryManager.EXTRA_LEVEL, 73)
+            putExtra(BatteryManager.EXTRA_SCALE, 100)
+            putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_CHARGING)
+            putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_AC)
+        }
+        receiver.onReceive(context, nextPctIntent)
+        assertEquals(IslandMode.MINI, stateManager.state.value.mode)
+
+        stateManager.clearAllEvents()
     }
 }

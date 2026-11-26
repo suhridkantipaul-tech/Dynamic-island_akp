@@ -1,5 +1,6 @@
 package com.example.model
 
+import android.app.PendingIntent
 import android.graphics.Bitmap
 
 sealed interface IslandEvent {
@@ -12,9 +13,13 @@ sealed interface IslandEvent {
         val title: String,
         val artist: String,
         val isPlaying: Boolean,
-        val albumArtUri: String? = null,
-        val progressMs: Long = 0,
-        val durationMs: Long = 180_000L
+        val albumArt: Bitmap? = null,
+        val packageName: String? = null,
+        val appName: String? = null,
+        val progressMs: Long = 0L,
+        val durationMs: Long = 0L,
+        val lastPositionUpdateMs: Long = System.currentTimeMillis(),
+        val playbackSpeed: Float = 1f
     ) : IslandEvent
 
     data class Charging(
@@ -22,18 +27,22 @@ sealed interface IslandEvent {
         override val priority: Int = 85,
         val batteryPct: Int,
         val isCharging: Boolean,
-        val chargeType: String = "Fast Charging",
-        val isFull: Boolean = false
+        val chargeType: String = "Charging",
+        val isFull: Boolean = false,
+        val isDisconnected: Boolean = false
     ) : IslandEvent
 
     data class Notification(
-        override val id: String = "notification_${System.currentTimeMillis()}",
+        override val id: String = "notification",
         override val priority: Int = 75,
+        val notificationKey: String = "",
         val appName: String,
         val packageName: String,
         val title: String,
         val text: String,
         val appIcon: Bitmap? = null,
+        val contentIntent: PendingIntent? = null,
+        val isPrivateRedacted: Boolean = false,
         val postTime: Long = System.currentTimeMillis()
     ) : IslandEvent
 
@@ -41,9 +50,15 @@ sealed interface IslandEvent {
         override val id: String = "call",
         override val priority: Int = 100,
         val callerName: String,
-        val callerNumber: String,
-        val isAnswered: Boolean = false,
-        val durationSeconds: Int = 0
+        val callerNumber: String? = null,
+        val callerPhoto: Bitmap? = null,
+        val status: CallStatus = CallStatus.INCOMING,
+        val startTimeMs: Long = 0L,
+        val durationSeconds: Int = 0,
+        val canAnswerDirectly: Boolean = false,
+        val canDeclineDirectly: Boolean = false,
+        val contentIntent: PendingIntent? = null,
+        val isPrivateRedacted: Boolean = false
     ) : IslandEvent
 
     data class Timer(
@@ -59,8 +74,7 @@ sealed interface IslandEvent {
         override val id: String = "stopwatch",
         override val priority: Int = 55,
         val elapsedMillis: Long,
-        val isRunning: Boolean,
-        val laps: List<Long> = emptyList()
+        val isRunning: Boolean
     ) : IslandEvent
 
     data class Volume(
@@ -68,7 +82,8 @@ sealed interface IslandEvent {
         override val priority: Int = 90,
         val volumeLevel: Int,
         val maxVolume: Int = 15,
-        val streamType: String = "Media"
+        val streamType: String = "Media",
+        val isMuted: Boolean = false
     ) : IslandEvent
 
     data class Connectivity(
@@ -85,28 +100,19 @@ sealed interface IslandEvent {
         override val priority: Int = 88,
         val mode: RingerMode
     ) : IslandEvent
+}
 
-    data class Flashlight(
-        override val id: String = "flashlight",
-        override val priority: Int = 40,
-        val isOn: Boolean
-    ) : IslandEvent
-
-    data class Navigation(
-        override val id: String = "navigation",
-        override val priority: Int = 70,
-        val instruction: String,
-        val distance: String,
-        val iconType: String = "turn_right"
-    ) : IslandEvent
+enum class CallStatus {
+    INCOMING,
+    ACTIVE,
+    ENDED,
+    MISSED
 }
 
 enum class ConnectionType {
-    AIRPODS,
-    BLUETOOTH_HEADPHONES,
+    AUDIO_ACCESSORY,
     BLUETOOTH_DEVICE,
-    WIFI,
-    HOTSPOT
+    WIFI
 }
 
 enum class RingerMode {

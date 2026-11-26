@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -35,10 +36,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -49,11 +51,6 @@ import com.example.manager.IslandStateManager
 import com.example.ui.screens.CalibrationScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.theme.AppleBlue
-import com.example.ui.theme.DarkBackground
-import com.example.ui.theme.IslandCard
-import com.example.ui.theme.IslandTextPrimary
-import com.example.ui.theme.IslandTextSecondary
 import com.example.ui.theme.MyApplicationTheme
 
 class MainActivity : ComponentActivity() {
@@ -71,84 +68,94 @@ class MainActivity : ComponentActivity() {
 }
 
 enum class NavigationTab(val title: String, val testTag: String) {
-    STUDIO("Studio", "tab_studio"),
-    CALIBRATION("Calibration", "tab_calibration"),
+    HOME("Overview", "tab_studio"),
+    CALIBRATION("Position", "tab_calibration"),
     SETTINGS("Settings", "tab_settings")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainContent() {
-    val preferences = IslandPreferences.getInstance(androidx.compose.ui.platform.LocalContext.current)
-    val stateManager = IslandStateManager.getInstance(androidx.compose.ui.platform.LocalContext.current)
+    val context = LocalContext.current
+    val preferences = IslandPreferences.getInstance(context)
+    val stateManager = IslandStateManager.getInstance(context)
 
     val settings by preferences.settings.collectAsState()
     val islandState by stateManager.state.collectAsState()
 
-    var selectedTab by remember { mutableStateOf(NavigationTab.STUDIO) }
+    var selectedTab by rememberSaveable { mutableStateOf(NavigationTab.HOME) }
 
-    // Request notification permission for Android 13+
-    val context = androidx.compose.ui.platform.LocalContext.current
     val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { _ -> }
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        stateManager.startSystemIntegrations()
+    }
 
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
+        val toRequest = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            toRequest.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            toRequest.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (toRequest.isNotEmpty()) {
+            permissionLauncher.launch(toRequest.toTypedArray())
         }
     }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        containerColor = DarkBackground,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 title = {
                     Text(
                         text = "Dynamic Island",
-                        color = IslandTextPrimary,
-                        fontSize = 18.sp,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
                     )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = DarkBackground,
-                    titleContentColor = IslandTextPrimary
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground
                 )
             )
         },
         bottomBar = {
             NavigationBar(
-                containerColor = IslandCard,
-                contentColor = IslandTextPrimary,
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .testTag("main_navigation_bar")
             ) {
                 NavigationBarItem(
-                    selected = selectedTab == NavigationTab.STUDIO,
-                    onClick = { selectedTab = NavigationTab.STUDIO },
+                    selected = selectedTab == NavigationTab.HOME,
+                    onClick = { selectedTab = NavigationTab.HOME },
                     icon = {
                         Icon(
                             imageVector = Icons.Default.Sensors,
-                            contentDescription = "Studio",
+                            contentDescription = "Overview",
                             modifier = Modifier.size(22.dp)
                         )
                     },
-                    label = { Text("Studio", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    label = { Text("Overview", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
                     colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = Color.White,
-                        selectedTextColor = AppleBlue,
-                        indicatorColor = AppleBlue,
-                        unselectedIconColor = IslandTextSecondary,
-                        unselectedTextColor = IslandTextSecondary
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
-                    modifier = Modifier.testTag(NavigationTab.STUDIO.testTag)
+                    modifier = Modifier.testTag(NavigationTab.HOME.testTag)
                 )
 
                 NavigationBarItem(
@@ -157,17 +164,17 @@ fun MainContent() {
                     icon = {
                         Icon(
                             imageVector = Icons.Default.Tune,
-                            contentDescription = "Calibration",
+                            contentDescription = "Position",
                             modifier = Modifier.size(22.dp)
                         )
                     },
-                    label = { Text("Calibration", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    label = { Text("Position", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
                     colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = Color.White,
-                        selectedTextColor = AppleBlue,
-                        indicatorColor = AppleBlue,
-                        unselectedIconColor = IslandTextSecondary,
-                        unselectedTextColor = IslandTextSecondary
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
                     modifier = Modifier.testTag(NavigationTab.CALIBRATION.testTag)
                 )
@@ -182,13 +189,13 @@ fun MainContent() {
                             modifier = Modifier.size(22.dp)
                         )
                     },
-                    label = { Text("Settings", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    label = { Text("Settings", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
                     colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = Color.White,
-                        selectedTextColor = AppleBlue,
-                        indicatorColor = AppleBlue,
-                        unselectedIconColor = IslandTextSecondary,
-                        unselectedTextColor = IslandTextSecondary
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
                     modifier = Modifier.testTag(NavigationTab.SETTINGS.testTag)
                 )
@@ -199,10 +206,10 @@ fun MainContent() {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(DarkBackground)
+                .background(MaterialTheme.colorScheme.background)
         ) {
             when (selectedTab) {
-                NavigationTab.STUDIO -> {
+                NavigationTab.HOME -> {
                     DashboardScreen(
                         state = islandState,
                         settings = settings,
@@ -211,6 +218,7 @@ fun MainContent() {
                 }
                 NavigationTab.CALIBRATION -> {
                     CalibrationScreen(
+                        state = islandState,
                         settings = settings,
                         onSettingsChanged = { preferences.updateSettings(it) }
                     )
