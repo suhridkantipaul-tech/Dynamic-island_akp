@@ -49,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -131,9 +132,10 @@ private fun MiniIslandContent(
     ) {
         when (event) {
             is IslandEvent.Music -> {
-                if (settings.showAlbumArt && event.albumArt != null) {
+                val miniAlbumBitmap = remember(event.albumArt) { event.albumArt?.asImageBitmap() }
+                if (settings.showAlbumArt && miniAlbumBitmap != null) {
                     Image(
-                        bitmap = event.albumArt.asImageBitmap(),
+                        bitmap = miniAlbumBitmap,
                         contentDescription = event.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -419,9 +421,10 @@ private fun ExpandedMusicView(event: IslandEvent.Music, settings: IslandSettings
                 .clickable { stateManager.openMediaApp() },
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (settings.showAlbumArt && event.albumArt != null) {
+            val expandedAlbumBitmap = remember(event.albumArt) { event.albumArt?.asImageBitmap() }
+            if (settings.showAlbumArt && expandedAlbumBitmap != null) {
                 Image(
-                    bitmap = event.albumArt.asImageBitmap(),
+                    bitmap = expandedAlbumBitmap,
                     contentDescription = event.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier

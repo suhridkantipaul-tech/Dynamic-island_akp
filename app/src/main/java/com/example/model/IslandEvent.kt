@@ -2,6 +2,7 @@ package com.example.model
 
 import android.app.PendingIntent
 import android.graphics.Bitmap
+import android.os.SystemClock
 
 sealed interface IslandEvent {
     val id: String
@@ -18,7 +19,7 @@ sealed interface IslandEvent {
         val appName: String? = null,
         val progressMs: Long = 0L,
         val durationMs: Long = 0L,
-        val lastPositionUpdateMs: Long = System.currentTimeMillis(),
+        val lastPositionUpdateMs: Long = SystemClock.elapsedRealtime(),
         val playbackSpeed: Float = 1f
     ) : IslandEvent
 

@@ -2,7 +2,9 @@ package com.example.manager
 
 import android.app.PendingIntent
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.session.MediaSession
+import android.os.SystemClock
 import com.example.data.IslandPreferences
 import com.example.model.CallStatus
 import com.example.model.IslandEvent
@@ -37,18 +39,38 @@ class IslandStateManager private constructor(private val appContext: Context) {
     // Notification deduplication cache: key -> (contentHash, timestampMs)
     private val recentNotifications = mutableMapOf<String, Pair<Int, Long>>()
 
+    init {
+        scope.launch {
+            var lastMusicEnabled = preferences.settings.value.musicEnabled
+            preferences.settings.collect { settings ->
+                if (lastMusicEnabled != settings.musicEnabled) {
+                    lastMusicEnabled = settings.musicEnabled
+                    if (!settings.musicEnabled) {
+                        dismissEvent("music")
+                    } else {
+                        mediaRepository.startObserving()
+                    }
+                }
+            }
+        }
+    }
+
     val mediaRepository: MediaSessionRepository by lazy {
         MediaSessionRepository(appContext) { musicEvent ->
             if (musicEvent == null) {
                 dismissEvent("music")
             } else if (preferences.settings.value.musicEnabled) {
                 val previousMusic = activeEvents["music"] as? IslandEvent.Music
-                val trackChanged = previousMusic?.title != musicEvent.title ||
-                    previousMusic.artist != musicEvent.artist
+                val trackChanged = previousMusic != null && (
+                    previousMusic.title != musicEvent.title ||
+                        previousMusic.artist != musicEvent.artist
+                    )
+                val playbackStarted = (previousMusic == null || !previousMusic.isPlaying) && musicEvent.isPlaying
+                val shouldExpand = playbackStarted || (trackChanged && musicEvent.isPlaying)
                 postEvent(
                     event = musicEvent,
-                    autoExpand = false,
-                    triggerHaptic = trackChanged
+                    autoExpand = shouldExpand,
+                    triggerHaptic = shouldExpand
                 )
             }
         }
@@ -101,10 +123,26 @@ class IslandStateManager private constructor(private val appContext: Context) {
         callMonitor.stopMonitoring()
     }
 
-    fun onMediaNotificationToken(token: MediaSession.Token) {
+    fun onMediaNotificationToken(
+        token: MediaSession.Token,
+        packageName: String? = null,
+        fallbackTitle: String? = null,
+        fallbackArtist: String? = null,
+        fallbackArt: Bitmap? = null
+    ) {
         if (preferences.settings.value.musicEnabled) {
-            mediaRepository.attachFromToken(token)
+            mediaRepository.attachFromToken(
+                token = token,
+                packageName = packageName,
+                fallbackTitle = fallbackTitle,
+                fallbackArtist = fallbackArtist,
+                fallbackArt = fallbackArt
+            )
         }
+    }
+
+    fun onMediaNotificationRemoved(token: MediaSession.Token?, packageName: String) {
+        mediaRepository.onMediaNotificationRemoved(token, packageName)
     }
 
     fun postNotificationIfUnique(
@@ -152,9 +190,10 @@ class IslandStateManager private constructor(private val appContext: Context) {
         val primary = getTopPriorityEvent()
         val secondary = getSecondaryEvent(primary)
 
+        val shouldExpand = autoExpand && primary?.id == event.id
         val targetMode = when {
-            autoExpand -> IslandMode.EXPANDED
-            _state.value.mode == IslandMode.EXPANDED && _state.value.primaryEvent?.id == event.id -> IslandMode.EXPANDED
+            shouldExpand -> IslandMode.EXPANDED
+            _state.value.mode == IslandMode.EXPANDED && primary?.id == _state.value.primaryEvent?.id -> IslandMode.EXPANDED
             secondary != null -> IslandMode.SPLIT
             primary != null -> IslandMode.MINI
             else -> IslandMode.IDLE
@@ -167,7 +206,7 @@ class IslandStateManager private constructor(private val appContext: Context) {
             lastUpdated = System.currentTimeMillis()
         )
 
-        if (autoExpand && event !is IslandEvent.IncomingCall) {
+        if (shouldExpand && event !is IslandEvent.IncomingCall) {
             scheduleAutoCollapse(settings.autoCollapseSeconds * 1000L)
         }
 
@@ -426,11 +465,12 @@ class IslandStateManager private constructor(private val appContext: Context) {
                 val current = activeEvents["music"] as? IslandEvent.Music ?: break
                 if (!current.isPlaying || _state.value.mode != IslandMode.EXPANDED) break
 
-                val delta = ((System.currentTimeMillis() - current.lastPositionUpdateMs) * current.playbackSpeed).toLong()
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val delta = ((nowElapsed - current.lastPositionUpdateMs).coerceAtLeast(0L) * current.playbackSpeed).toLong()
                 val computedPos = (current.progressMs + delta).coerceIn(0L, current.durationMs.coerceAtLeast(1L))
                 val updated = current.copy(
                     progressMs = computedPos,
-                    lastPositionUpdateMs = System.currentTimeMillis()
+                    lastPositionUpdateMs = nowElapsed
                 )
                 activeEvents["music"] = updated
                 refreshStateSnapshot()

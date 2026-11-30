@@ -14,6 +14,7 @@ import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationManagerCompat
 import com.example.model.IslandEvent
 import com.example.service.DynamicIslandNotificationService
@@ -22,6 +23,13 @@ class MediaSessionRepository(
     private val context: Context,
     private val onMusicUpdated: (IslandEvent.Music?) -> Unit
 ) {
+    private data class MediaFallback(
+        val packageName: String?,
+        val title: String?,
+        val artist: String?,
+        val artwork: Bitmap?
+    )
+
     private val mediaSessionManager =
         context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
     private val listenerComponent =
@@ -30,6 +38,14 @@ class MediaSessionRepository(
 
     private var activeController: MediaController? = null
     private var isObservingSessions = false
+    private var lastEmittedPlaying = false
+
+    private val tokenFallbacks = LinkedHashMap<MediaSession.Token, MediaFallback>()
+
+    private var lastArtTrackKey: String? = null
+    private var lastArtUri: String? = null
+    private var lastDirectBitmap: Bitmap? = null
+    private var lastScaledArt: Bitmap? = null
 
     private val sessionsChangedListener =
         MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
@@ -42,17 +58,26 @@ class MediaSessionRepository(
         }
 
         override fun onPlaybackStateChanged(state: PlaybackState?) {
-            if (state == null || state.state == PlaybackState.STATE_NONE || state.state == PlaybackState.STATE_STOPPED) {
-                refreshActiveSessions()
+            val code = state?.state ?: PlaybackState.STATE_NONE
+            if (isStoppedState(code)) {
+                if (!refreshActiveSessions()) {
+                    detachCurrentController()
+                    onMusicUpdated(null)
+                }
             } else {
                 emitCurrentState()
             }
         }
 
         override fun onSessionDestroyed() {
+            val destroyedToken = activeController?.sessionToken
+            if (destroyedToken != null) {
+                tokenFallbacks.remove(destroyedToken)
+            }
             detachCurrentController()
-            onMusicUpdated(null)
-            refreshActiveSessions()
+            if (!refreshActiveSessions()) {
+                onMusicUpdated(null)
+            }
         }
     }
 
@@ -89,29 +114,74 @@ class MediaSessionRepository(
         detachCurrentController()
     }
 
-    fun refreshActiveSessions() {
+    fun refreshActiveSessions(): Boolean {
         val hasAccess = NotificationManagerCompat.getEnabledListenerPackages(context)
             .contains(context.packageName)
-        if (!hasAccess || mediaSessionManager == null) return
+        if (!hasAccess || mediaSessionManager == null) return false
 
-        try {
+        return try {
             val controllers = mediaSessionManager.getActiveSessions(listenerComponent)
             selectPrimaryController(controllers)
+            true
         } catch (_: SecurityException) {
-            // Permission revoked
+            false
         }
     }
 
-    fun attachFromToken(token: MediaSession.Token) {
+    fun attachFromToken(
+        token: MediaSession.Token,
+        packageName: String? = null,
+        fallbackTitle: String? = null,
+        fallbackArtist: String? = null,
+        fallbackArt: Bitmap? = null
+    ) {
+        if (!fallbackTitle.isNullOrBlank() || !fallbackArtist.isNullOrBlank() || fallbackArt != null) {
+            val previous = tokenFallbacks[token]
+            tokenFallbacks[token] = MediaFallback(
+                packageName = packageName ?: previous?.packageName,
+                title = fallbackTitle?.takeIf { it.isNotBlank() } ?: previous?.title,
+                artist = fallbackArtist?.takeIf { it.isNotBlank() } ?: previous?.artist,
+                artwork = fallbackArt ?: previous?.artwork
+            )
+            if (tokenFallbacks.size > 12) {
+                val oldestKey = tokenFallbacks.keys.firstOrNull()
+                if (oldestKey != null && oldestKey != activeController?.sessionToken) {
+                    tokenFallbacks.remove(oldestKey)
+                }
+            }
+        }
+
         try {
             val currentToken = activeController?.sessionToken
             if (currentToken == token) {
                 emitCurrentState()
                 return
             }
-            val controller = MediaController(context, token)
-            setActiveController(controller)
+            val candidate = MediaController(context, token)
+            val currentIsPlaying = isPlayingState(activeController?.playbackState?.state)
+            val candidateIsPlaying = isPlayingState(candidate.playbackState?.state)
+            if (activeController == null || !currentIsPlaying || candidateIsPlaying) {
+                setActiveController(candidate)
+            }
         } catch (_: Exception) {
+        }
+    }
+
+    fun onMediaNotificationRemoved(token: MediaSession.Token?, packageName: String) {
+        if (token != null) {
+            tokenFallbacks.remove(token)
+        }
+        val active = activeController ?: return
+        val matchesActive = (token != null && active.sessionToken == token) ||
+            (token == null && active.packageName == packageName)
+
+        if (matchesActive && !isPlayingState(active.playbackState?.state)) {
+            detachCurrentController()
+            if (!refreshActiveSessions()) {
+                onMusicUpdated(null)
+            }
+        } else {
+            refreshActiveSessions()
         }
     }
 
@@ -122,13 +192,18 @@ class MediaSessionRepository(
             return
         }
 
-        // Prefer actively playing/buffering controller; otherwise keep paused session if metadata exists
+        // 1. Prefer actively playing/buffering controller
+        // 2. Otherwise keep currently attached paused controller if still valid
+        // 3. Otherwise pick another paused controller with usable metadata
         val preferred = controllers.firstOrNull { ctrl ->
-            val st = ctrl.playbackState?.state
-            st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING
+            isPlayingState(ctrl.playbackState?.state)
         } ?: controllers.firstOrNull { ctrl ->
-            val st = ctrl.playbackState?.state
-            ctrl.metadata != null && st != PlaybackState.STATE_STOPPED && st != PlaybackState.STATE_NONE
+            ctrl.sessionToken == activeController?.sessionToken &&
+                !isStoppedState(ctrl.playbackState?.state) &&
+                hasUsableMetadata(ctrl)
+        } ?: controllers.firstOrNull { ctrl ->
+            !isStoppedState(ctrl.playbackState?.state) &&
+                hasUsableMetadata(ctrl)
         }
 
         if (preferred == null) {
@@ -142,6 +217,15 @@ class MediaSessionRepository(
         } else {
             emitCurrentState()
         }
+    }
+
+    private fun hasUsableMetadata(controller: MediaController): Boolean {
+        val meta = controller.metadata
+        val metaTitle = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+        if (!metaTitle.isNullOrBlank()) return true
+        val fallback = tokenFallbacks[controller.sessionToken]
+        return !fallback?.title.isNullOrBlank()
     }
 
     private fun setActiveController(controller: MediaController) {
@@ -162,6 +246,7 @@ class MediaSessionRepository(
             }
         }
         activeController = null
+        lastEmittedPlaying = false
     }
 
     private fun emitCurrentState() {
@@ -174,32 +259,60 @@ class MediaSessionRepository(
         val playbackState = controller.playbackState
         val stateCode = playbackState?.state ?: PlaybackState.STATE_NONE
 
-        if (stateCode == PlaybackState.STATE_NONE || stateCode == PlaybackState.STATE_STOPPED) {
+        if (isStoppedState(stateCode)) {
             onMusicUpdated(null)
             return
         }
 
+        val fallback = tokenFallbacks[controller.sessionToken]
         val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?.takeIf { it.isNotBlank() }
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+                ?.takeIf { it.isNotBlank() }
+            ?: fallback?.title
+                ?.takeIf { it.isNotBlank() }
             ?: ""
 
         if (title.isBlank()) {
-            // Avoid rendering empty media shell
+            // Wait for onMetadataChanged or notification update instead of showing an empty shell
             return
         }
 
+        val pkg = controller.packageName ?: fallback?.packageName
+        val appName = resolveAppName(pkg)
         val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?.takeIf { it.isNotBlank() }
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                ?.takeIf { it.isNotBlank() }
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
-            ?: resolveAppName(controller.packageName)
+                ?.takeIf { it.isNotBlank() }
+            ?: fallback?.artist
+                ?.takeIf { it.isNotBlank() }
+            ?: appName
+
+        val isPlaying = when {
+            isPlayingState(stateCode) -> true
+            isTransitioningTrackState(stateCode) -> lastEmittedPlaying
+            else -> false
+        }
+        lastEmittedPlaying = isPlaying
 
         val durationMs = (metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
-        val positionMs = (playbackState?.position ?: 0L).coerceAtLeast(0L)
-        val lastUpdateMs = playbackState?.lastPositionUpdateTime ?: System.currentTimeMillis()
-        val speed = playbackState?.playbackSpeed ?: 1f
-        val isPlaying = stateCode == PlaybackState.STATE_PLAYING || stateCode == PlaybackState.STATE_BUFFERING
+        val rawPositionMs = (playbackState?.position ?: 0L).coerceAtLeast(0L)
+        val stateUpdateElapsed = playbackState?.lastPositionUpdateTime ?: 0L
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val speed = (playbackState?.playbackSpeed ?: 1f).let { if (it > 0f) it else 1f }
 
-        val albumArt = extractAlbumArt(metadata)
+        val computedPositionMs = if (isPlaying && stateUpdateElapsed > 0L && nowElapsed >= stateUpdateElapsed) {
+            rawPositionMs + ((nowElapsed - stateUpdateElapsed) * speed).toLong()
+        } else {
+            rawPositionMs
+        }.let { pos ->
+            if (durationMs > 0L) pos.coerceIn(0L, durationMs) else pos
+        }
+
+        val trackKey = "${pkg.orEmpty()}|$title|$artist"
+        val albumArt = resolveAlbumArt(metadata, trackKey, fallback)
 
         onMusicUpdated(
             IslandEvent.Music(
@@ -208,21 +321,45 @@ class MediaSessionRepository(
                 artist = artist,
                 isPlaying = isPlaying,
                 albumArt = albumArt,
-                packageName = controller.packageName,
-                appName = resolveAppName(controller.packageName),
-                progressMs = positionMs,
+                packageName = pkg,
+                appName = appName,
+                progressMs = computedPositionMs,
                 durationMs = durationMs,
-                lastPositionUpdateMs = lastUpdateMs,
+                lastPositionUpdateMs = nowElapsed,
                 playbackSpeed = speed
             )
         )
+    }
+
+    private fun isPlayingState(state: Int?): Boolean = when (state) {
+        PlaybackState.STATE_PLAYING,
+        PlaybackState.STATE_BUFFERING,
+        PlaybackState.STATE_CONNECTING,
+        PlaybackState.STATE_FAST_FORWARDING,
+        PlaybackState.STATE_REWINDING -> true
+        else -> false
+    }
+
+    private fun isTransitioningTrackState(state: Int?): Boolean = when (state) {
+        PlaybackState.STATE_SKIPPING_TO_NEXT,
+        PlaybackState.STATE_SKIPPING_TO_PREVIOUS,
+        PlaybackState.STATE_SKIPPING_TO_QUEUE_ITEM -> true
+        else -> false
+    }
+
+    private fun isStoppedState(state: Int?): Boolean = when (state) {
+        null,
+        PlaybackState.STATE_NONE,
+        PlaybackState.STATE_STOPPED,
+        PlaybackState.STATE_ERROR -> true
+        else -> false
     }
 
     fun togglePlayPause(): Boolean {
         val controller = activeController ?: return false
         val state = controller.playbackState?.state
         return try {
-            if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) {
+            if (isPlayingState(state)) {
                 controller.transportControls.pause()
             } else {
                 controller.transportControls.play()
@@ -271,7 +408,8 @@ class MediaSessionRepository(
                 sessionIntent.send()
                 true
             } else {
-                val launchIntent = context.packageManager.getLaunchIntentForPackage(controller.packageName)
+                val pkg = controller.packageName ?: return false
+                val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)
                 if (launchIntent != null) {
                     launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(launchIntent)
@@ -296,34 +434,56 @@ class MediaSessionRepository(
         }
     }
 
-    private fun extractAlbumArt(metadata: MediaMetadata?): Bitmap? {
-        if (metadata == null) return null
-
-        val directBitmap = metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-            ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_ART)
-            ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+    private fun resolveAlbumArt(
+        metadata: MediaMetadata?,
+        trackKey: String,
+        fallback: MediaFallback?
+    ): Bitmap? {
+        val directBitmap = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
 
         if (directBitmap != null) {
-            return scaleBitmapSafely(directBitmap, 256)
+            if (lastArtTrackKey == trackKey && lastDirectBitmap === directBitmap && lastScaledArt != null) {
+                return lastScaledArt
+            }
+            val scaled = scaleBitmapSafely(directBitmap, 256)
+            lastArtTrackKey = trackKey
+            lastDirectBitmap = directBitmap
+            lastArtUri = null
+            lastScaledArt = scaled
+            return scaled
         }
 
-        val uriString = metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
-            ?: metadata.getString(MediaMetadata.METADATA_KEY_ART_URI)
-            ?: metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
+        val uriString = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_ART_URI)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
 
         if (!uriString.isNullOrBlank()) {
-            try {
-                val uri = Uri.parse(uriString)
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val decoded = BitmapFactory.decodeStream(stream)
-                    if (decoded != null) {
-                        return scaleBitmapSafely(decoded, 256)
+            if (lastArtTrackKey == trackKey && lastArtUri == uriString && lastScaledArt != null) {
+                return lastScaledArt
+            }
+            val uri = Uri.parse(uriString)
+            val scheme = uri.scheme?.lowercase()
+            if (scheme == "content" || scheme == "file" || scheme == "android.resource") {
+                try {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val decoded = BitmapFactory.decodeStream(stream)
+                        if (decoded != null) {
+                            val scaled = scaleBitmapSafely(decoded, 256)
+                            lastArtTrackKey = trackKey
+                            lastDirectBitmap = null
+                            lastArtUri = uriString
+                            lastScaledArt = scaled
+                            return scaled
+                        }
                     }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
         }
-        return null
+
+        return fallback?.artwork
     }
 
     private fun scaleBitmapSafely(source: Bitmap, maxDim: Int): Bitmap {

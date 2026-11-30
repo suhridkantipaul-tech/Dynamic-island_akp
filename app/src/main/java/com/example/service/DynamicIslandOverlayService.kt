@@ -199,6 +199,18 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
         }
     }
 
+    private data class WindowLayoutSignature(
+        val visibility: Int,
+        val flags: Int,
+        val width: Int,
+        val height: Int,
+        val x: Int,
+        val y: Int,
+        val gravity: Int
+    )
+
+    private var lastAppliedLayoutSignature: WindowLayoutSignature? = null
+
     private fun updateWindowLayout(
         state: IslandState,
         settings: IslandSettings,
@@ -211,14 +223,19 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
         val isIdleHidden = state.mode == IslandMode.IDLE &&
             (settings.hideIdlePill || orientation == Configuration.ORIENTATION_LANDSCAPE)
 
+        val targetVisibility: Int
+        val targetFlags: Int
+        val targetWidth: Int
+        val targetHeight: Int
+
         if (isIdleHidden) {
-            view.visibility = View.GONE
-            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            params.width = 1
-            params.height = 1
+            targetVisibility = View.GONE
+            targetFlags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            targetWidth = 1
+            targetHeight = 1
         } else {
-            view.visibility = View.VISIBLE
-            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            targetVisibility = View.VISIBLE
+            targetFlags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
 
             val isExpanded = state.mode == IslandMode.EXPANDED
             val isSplit = state.mode == IslandMode.SPLIT
@@ -235,17 +252,40 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
                 else -> settings.pillHeightDp + 12
             }
 
-            params.width = (widthDp * density).toInt()
-            params.height = (heightDp * density).toInt()
+            targetWidth = (widthDp * density).toInt()
+            targetHeight = (heightDp * density).toInt()
         }
 
-        params.x = (settings.xOffsetDp * density).toInt()
-        params.y = (settings.yOffsetDp * density).toInt()
-        params.gravity = when (settings.notchPosition) {
+        val targetX = (settings.xOffsetDp * density).toInt()
+        val targetY = (settings.yOffsetDp * density).toInt()
+        val targetGravity = when (settings.notchPosition) {
             "Left" -> Gravity.TOP or Gravity.START
             "Right" -> Gravity.TOP or Gravity.END
             else -> Gravity.TOP or Gravity.CENTER_HORIZONTAL
         }
+
+        val signature = WindowLayoutSignature(
+            visibility = targetVisibility,
+            flags = targetFlags,
+            width = targetWidth,
+            height = targetHeight,
+            x = targetX,
+            y = targetY,
+            gravity = targetGravity
+        )
+
+        if (signature == lastAppliedLayoutSignature && view.isAttachedToWindow) {
+            return
+        }
+
+        view.visibility = targetVisibility
+        params.flags = targetFlags
+        params.width = targetWidth
+        params.height = targetHeight
+        params.x = targetX
+        params.y = targetY
+        params.gravity = targetGravity
+        lastAppliedLayoutSignature = signature
 
         if (view.isAttachedToWindow) {
             try {

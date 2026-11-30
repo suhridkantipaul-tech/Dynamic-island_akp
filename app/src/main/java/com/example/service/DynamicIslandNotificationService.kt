@@ -18,7 +18,19 @@ class DynamicIslandNotificationService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        IslandStateManager.getInstance(applicationContext).startSystemIntegrations()
+        val stateManager = IslandStateManager.getInstance(applicationContext)
+        stateManager.startSystemIntegrations()
+
+        // Seed any active media notification metadata/artwork fallbacks on bind
+        val settings = IslandPreferences.getInstance(applicationContext).settings.value
+        if (settings.musicEnabled) {
+            try {
+                activeNotifications?.forEach { sbn ->
+                    forwardMediaNotificationIfPresent(sbn, stateManager)
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     override fun onListenerDisconnected() {
@@ -39,16 +51,10 @@ class DynamicIslandNotificationService : NotificationListenerService() {
         val extras = notification.extras ?: return
 
         // 1. Route MediaSession notifications to MediaSessionRepository (never show duplicate popup)
-        val mediaSessionToken = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            extras.getParcelable(Notification.EXTRA_MEDIA_SESSION) as? MediaSession.Token
-        }
-
+        val mediaSessionToken = extractMediaToken(notification)
         if (mediaSessionToken != null) {
             if (settings.musicEnabled) {
-                stateManager.onMediaNotificationToken(mediaSessionToken)
+                forwardMediaNotificationIfPresent(sbn, stateManager)
             }
             return
         }
@@ -64,7 +70,7 @@ class DynamicIslandNotificationService : NotificationListenerService() {
                     ?: extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
                     ?: ""
                 val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
-                val callerPhoto = extractLargeIcon(notification)
+                val callerPhoto = extractLargeIcon(notification, 128)
                 stateManager.callMonitor.onCallNotificationPosted(
                     key = sbn.key,
                     notification = notification,
@@ -131,13 +137,52 @@ class DynamicIslandNotificationService : NotificationListenerService() {
         val stateManager = IslandStateManager.getInstance(applicationContext)
         stateManager.callMonitor.onCallNotificationRemoved(sbn.key)
         stateManager.dismissEvent("notif_${sbn.key.hashCode()}")
+
+        val notification = sbn.notification
+        val mediaToken = notification?.let { extractMediaToken(it) }
+        val isMediaStyle = notification?.extras?.getString(Notification.EXTRA_TEMPLATE)
+            ?.contains("MediaStyle") == true
+        if (mediaToken != null || isMediaStyle) {
+            stateManager.onMediaNotificationRemoved(mediaToken, sbn.packageName ?: "")
+        }
     }
 
-    private fun extractLargeIcon(notification: Notification): Bitmap? {
+    private fun forwardMediaNotificationIfPresent(
+        sbn: StatusBarNotification,
+        stateManager: IslandStateManager
+    ) {
+        val notification = sbn.notification ?: return
+        val token = extractMediaToken(notification) ?: return
+        val extras = notification.extras
+        val fallbackTitle = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
+        val fallbackArtist = (extras?.getCharSequence(Notification.EXTRA_TEXT)
+            ?: extras?.getCharSequence(Notification.EXTRA_SUB_TEXT))?.toString()?.trim()
+        val fallbackArt = extractLargeIcon(notification, 256)
+
+        stateManager.onMediaNotificationToken(
+            token = token,
+            packageName = sbn.packageName,
+            fallbackTitle = fallbackTitle,
+            fallbackArtist = fallbackArtist,
+            fallbackArt = fallbackArt
+        )
+    }
+
+    private fun extractMediaToken(notification: Notification): MediaSession.Token? {
+        val extras = notification.extras ?: return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            extras.getParcelable(Notification.EXTRA_MEDIA_SESSION) as? MediaSession.Token
+        }
+    }
+
+    private fun extractLargeIcon(notification: Notification, maxPx: Int = 128): Bitmap? {
         return try {
             val largeIcon = notification.getLargeIcon() ?: return null
             val drawable = largeIcon.loadDrawable(applicationContext)
-            drawableToBitmap(drawable, 128)
+            drawableToBitmap(drawable, maxPx)
         } catch (_: Exception) {
             null
         }
@@ -148,7 +193,7 @@ class DynamicIslandNotificationService : NotificationListenerService() {
         pm: PackageManager,
         packageName: String
     ): Bitmap? {
-        extractLargeIcon(notification)?.let { return it }
+        extractLargeIcon(notification, 128)?.let { return it }
         return try {
             val appDrawable = pm.getApplicationIcon(packageName)
             drawableToBitmap(appDrawable, 96)

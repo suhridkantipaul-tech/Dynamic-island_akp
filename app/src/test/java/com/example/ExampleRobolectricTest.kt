@@ -163,4 +163,63 @@ class ExampleRobolectricTest {
 
         stateManager.clearAllEvents()
     }
+
+    @Test
+    fun `music lifecycle preserves metadata on pause and returns to idle on stop`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = IslandPreferences.getInstance(context)
+        prefs.updateSettings(prefs.settings.value.copy(musicEnabled = true))
+
+        val stateManager = IslandStateManager.getInstance(context)
+        stateManager.clearAllEvents()
+
+        val initialElapsed = android.os.SystemClock.elapsedRealtime()
+        val playing = IslandEvent.Music(
+            id = "music",
+            title = "Blinding Lights",
+            artist = "The Weeknd",
+            isPlaying = true,
+            progressMs = 15_000L,
+            durationMs = 200_000L,
+            lastPositionUpdateMs = initialElapsed
+        )
+        stateManager.postEvent(playing, autoExpand = true)
+        assertEquals(IslandMode.EXPANDED, stateManager.state.value.mode)
+        assertTrue((stateManager.state.value.primaryEvent as IslandEvent.Music).isPlaying)
+
+        // Collapse to mini mode while playing
+        stateManager.collapseIsland()
+        assertEquals(IslandMode.MINI, stateManager.state.value.mode)
+
+        // Pause keeps music info visible with isPlaying = false
+        val paused = playing.copy(isPlaying = false, progressMs = 20_000L)
+        stateManager.postEvent(paused, autoExpand = false)
+        assertEquals(IslandMode.MINI, stateManager.state.value.mode)
+        val currentPaused = stateManager.state.value.primaryEvent as? IslandEvent.Music
+        assertNotNull(currentPaused)
+        assertEquals("Blinding Lights", currentPaused?.title)
+        assertEquals("The Weeknd", currentPaused?.artist)
+        assertEquals(false, currentPaused?.isPlaying)
+
+        // Stop music -> dismisses back to IDLE
+        stateManager.dismissEvent("music")
+        assertEquals(IslandMode.IDLE, stateManager.state.value.mode)
+        assertNull(stateManager.state.value.primaryEvent)
+    }
+
+    @Test
+    fun `music event uses elapsedRealtime timebase instead of epoch wall clock`() {
+        val elapsed = android.os.SystemClock.elapsedRealtime()
+        val music = IslandEvent.Music(
+            title = "Starboy",
+            artist = "The Weeknd",
+            isPlaying = true,
+            progressMs = 10_000L,
+            durationMs = 230_000L
+        )
+        assertTrue(
+            "lastPositionUpdateMs should be close to SystemClock.elapsedRealtime()",
+            kotlin.math.abs(music.lastPositionUpdateMs - elapsed) < 5_000L
+        )
+    }
 }

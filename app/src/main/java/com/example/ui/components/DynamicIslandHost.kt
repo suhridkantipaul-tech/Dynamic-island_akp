@@ -164,16 +164,19 @@ fun DynamicIslandHost(
             contentAlignment = Alignment.Center
         ) {
             AnimatedContent(
-                targetState = Triple(state.mode, state.primaryEvent?.id, state.primaryEvent?.javaClass?.simpleName),
+                targetState = state.mode to state.primaryEvent,
+                contentKey = { (mode, event) ->
+                    Triple(mode, event?.id, event?.javaClass?.simpleName)
+                },
                 transitionSpec = {
                     (fadeIn(tween(180)) + scaleIn(initialScale = 0.94f, animationSpec = tween(200)))
                         .togetherWith(fadeOut(tween(110)) + scaleOut(targetScale = 0.96f, animationSpec = tween(110)))
                 },
                 label = "island_inner_content"
-            ) { _ ->
+            ) { (targetMode, targetEvent) ->
                 IslandContent(
-                    event = state.primaryEvent,
-                    mode = state.mode,
+                    event = targetEvent,
+                    mode = targetMode,
                     settings = settings,
                     onDismiss = onDismiss,
                     onCollapse = onCollapse
