@@ -28,10 +28,12 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -266,6 +268,36 @@ fun SettingsScreen(
                 onCheckedChange = {
                     onSettingsChanged(settings.copy(timerEnabled = it, systemEventsEnabled = it))
                 }
+            )
+            SettingsDivider()
+            FeatureToggleRow(
+                title = "Lock Screen & Unlock Transition",
+                subtitle = "Integrated lock icon on wake & smooth unlock animation",
+                icon = Icons.Default.Lock,
+                color = AppleBlue,
+                checked = settings.lockScreenEnabled,
+                testTag = "toggle_lock_screen",
+                onCheckedChange = { onSettingsChanged(settings.copy(lockScreenEnabled = it)) }
+            )
+            SettingsDivider()
+            FeatureToggleRow(
+                title = "Screen Recording Island",
+                subtitle = "Red pulsing dot, live timer & MediaProjection capture",
+                icon = Icons.Default.FiberManualRecord,
+                color = com.example.ui.theme.AppleRed,
+                checked = settings.screenRecordingEnabled,
+                testTag = "toggle_screen_recording",
+                onCheckedChange = { onSettingsChanged(settings.copy(screenRecordingEnabled = it)) }
+            )
+            SettingsDivider()
+            FeatureToggleRow(
+                title = "Privacy Dots (Camera & Mic)",
+                subtitle = "Real green indicator when camera or mic hardware is active",
+                icon = Icons.Default.PrivacyTip,
+                color = AppleGreen,
+                checked = settings.privacyIndicatorsEnabled,
+                testTag = "toggle_privacy_dots",
+                onCheckedChange = { onSettingsChanged(settings.copy(privacyIndicatorsEnabled = it)) }
             )
         }
 

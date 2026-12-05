@@ -222,4 +222,75 @@ class ExampleRobolectricTest {
             kotlin.math.abs(music.lastPositionUpdateMs - elapsed) < 5_000L
         )
     }
+
+    @Test
+    fun `lock and unlock transitions update island lock state and broadcast receiver`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = IslandPreferences.getInstance(context)
+        prefs.updateSettings(prefs.settings.value.copy(lockScreenEnabled = true))
+
+        val stateManager = IslandStateManager.getInstance(context)
+        stateManager.clearAllEvents()
+
+        val receiver = SystemEventReceiver()
+        receiver.onReceive(context, Intent(Intent.ACTION_SCREEN_OFF))
+        assertTrue(stateManager.state.value.isDeviceLocked)
+        val lockEvent = stateManager.state.value.primaryEvent as? IslandEvent.LockState
+        assertNotNull(lockEvent)
+        assertTrue(lockEvent?.isLocked == true)
+
+        receiver.onReceive(context, Intent(Intent.ACTION_USER_PRESENT))
+        assertEquals(false, stateManager.state.value.isDeviceLocked)
+        val unlockEvent = stateManager.state.value.primaryEvent as? IslandEvent.LockState
+        assertNotNull(unlockEvent)
+        assertEquals(false, unlockEvent?.isLocked)
+        assertTrue(unlockEvent?.justUnlocked == true)
+
+        stateManager.clearAllEvents()
+    }
+
+    @Test
+    fun `screen recording expands island with red indicator and transitions to completed`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = IslandPreferences.getInstance(context)
+        prefs.updateSettings(prefs.settings.value.copy(screenRecordingEnabled = true, privacyIndicatorsEnabled = true))
+
+        val stateManager = IslandStateManager.getInstance(context)
+        stateManager.clearAllEvents()
+
+        stateManager.onScreenRecordingStarted(startTimeMs = System.currentTimeMillis() - 5000L)
+        assertEquals(IslandMode.EXPANDED, stateManager.state.value.mode)
+        assertTrue(stateManager.state.value.privacyIndicators.screenRecordingActive)
+        val recEvent = stateManager.state.value.primaryEvent as? IslandEvent.ScreenRecording
+        assertNotNull(recEvent)
+        assertTrue(recEvent?.isRecording == true)
+
+        stateManager.onScreenRecordingStopped(durationSeconds = 5)
+        assertEquals(false, stateManager.state.value.privacyIndicators.screenRecordingActive)
+        val doneEvent = stateManager.state.value.primaryEvent as? IslandEvent.ScreenRecording
+        assertNotNull(doneEvent)
+        assertTrue(doneEvent?.isCompleted == true)
+        assertEquals(5, doneEvent?.durationSeconds)
+
+        stateManager.clearAllEvents()
+    }
+
+    @Test
+    fun `privacy indicators and rotation lock preferences persist cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = IslandPreferences.getInstance(context)
+        val updated = prefs.settings.value.copy(
+            keepVisibleInLandscape = true,
+            lockScreenEnabled = false,
+            screenRecordingEnabled = true,
+            privacyIndicatorsEnabled = true
+        )
+        prefs.updateSettings(updated)
+
+        val stored = prefs.settings.value
+        assertTrue(stored.keepVisibleInLandscape)
+        assertEquals(false, stored.lockScreenEnabled)
+        assertTrue(stored.screenRecordingEnabled)
+        assertTrue(stored.privacyIndicatorsEnabled)
+    }
 }

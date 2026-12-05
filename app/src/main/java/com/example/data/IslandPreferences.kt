@@ -19,6 +19,7 @@ class IslandPreferences(context: Context) {
         return IslandSettings(
             isOverlayEnabled = prefs.getBoolean(KEY_OVERLAY_ENABLED, false),
             hideIdlePill = prefs.getBoolean(KEY_HIDE_IDLE_PILL, false),
+            keepVisibleInLandscape = prefs.getBoolean(KEY_KEEP_LANDSCAPE, true),
             xOffsetDp = prefs.getInt(KEY_X_OFFSET, 0),
             yOffsetDp = prefs.getInt(KEY_Y_OFFSET, 10),
             pillWidthDp = prefs.getInt(KEY_PILL_WIDTH, 122),
@@ -44,7 +45,10 @@ class IslandPreferences(context: Context) {
             timerEnabled = prefs.getBoolean(KEY_FEAT_TIMER, true),
             volumeEnabled = prefs.getBoolean(KEY_FEAT_VOLUME, true),
             bluetoothEnabled = prefs.getBoolean(KEY_FEAT_BT, true),
-            systemEventsEnabled = prefs.getBoolean(KEY_FEAT_SYSTEM, true)
+            systemEventsEnabled = prefs.getBoolean(KEY_FEAT_SYSTEM, true),
+            lockScreenEnabled = prefs.getBoolean(KEY_FEAT_LOCK, true),
+            screenRecordingEnabled = prefs.getBoolean(KEY_FEAT_RECORDING, true),
+            privacyIndicatorsEnabled = prefs.getBoolean(KEY_FEAT_PRIVACY_DOTS, true)
         )
     }
 
@@ -52,6 +56,7 @@ class IslandPreferences(context: Context) {
         prefs.edit().apply {
             putBoolean(KEY_OVERLAY_ENABLED, newSettings.isOverlayEnabled)
             putBoolean(KEY_HIDE_IDLE_PILL, newSettings.hideIdlePill)
+            putBoolean(KEY_KEEP_LANDSCAPE, newSettings.keepVisibleInLandscape)
             putInt(KEY_X_OFFSET, newSettings.xOffsetDp)
             putInt(KEY_Y_OFFSET, newSettings.yOffsetDp)
             putInt(KEY_PILL_WIDTH, newSettings.pillWidthDp)
@@ -78,6 +83,9 @@ class IslandPreferences(context: Context) {
             putBoolean(KEY_FEAT_VOLUME, newSettings.volumeEnabled)
             putBoolean(KEY_FEAT_BT, newSettings.bluetoothEnabled)
             putBoolean(KEY_FEAT_SYSTEM, newSettings.systemEventsEnabled)
+            putBoolean(KEY_FEAT_LOCK, newSettings.lockScreenEnabled)
+            putBoolean(KEY_FEAT_RECORDING, newSettings.screenRecordingEnabled)
+            putBoolean(KEY_FEAT_PRIVACY_DOTS, newSettings.privacyIndicatorsEnabled)
             apply()
         }
         _settings.value = newSettings
@@ -86,6 +94,7 @@ class IslandPreferences(context: Context) {
     companion object {
         private const val KEY_OVERLAY_ENABLED = "overlay_enabled"
         private const val KEY_HIDE_IDLE_PILL = "hide_idle_pill"
+        private const val KEY_KEEP_LANDSCAPE = "keep_visible_landscape"
         private const val KEY_X_OFFSET = "x_offset"
         private const val KEY_Y_OFFSET = "y_offset"
         private const val KEY_PILL_WIDTH = "pill_width"
@@ -112,6 +121,9 @@ class IslandPreferences(context: Context) {
         private const val KEY_FEAT_VOLUME = "feat_volume"
         private const val KEY_FEAT_BT = "feat_bt"
         private const val KEY_FEAT_SYSTEM = "feat_system"
+        private const val KEY_FEAT_LOCK = "feat_lock"
+        private const val KEY_FEAT_RECORDING = "feat_recording"
+        private const val KEY_FEAT_PRIVACY_DOTS = "feat_privacy_dots"
 
         @Volatile
         private var instance: IslandPreferences? = null

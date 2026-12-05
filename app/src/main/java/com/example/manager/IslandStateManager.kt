@@ -1,5 +1,6 @@
 package com.example.manager
 
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.Context
 import android.graphics.Bitmap
@@ -11,6 +12,8 @@ import com.example.model.IslandEvent
 import com.example.model.IslandMode
 import com.example.model.IslandSettings
 import com.example.model.IslandState
+import com.example.model.PrivacyIndicators
+import com.example.service.ScreenRecordService
 import com.example.util.HapticHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,22 +38,51 @@ class IslandStateManager private constructor(private val appContext: Context) {
     private var timerTickerJob: Job? = null
     private var callTickerJob: Job? = null
     private var musicTickerJob: Job? = null
+    private var screenRecordTickerJob: Job? = null
+
+    private var cameraActive = false
+    private var micActive = false
+    private var screenRecordingActive = false
+    private var isDeviceLocked = false
 
     // Notification deduplication cache: key -> (contentHash, timestampMs)
     private val recentNotifications = mutableMapOf<String, Pair<Int, Long>>()
 
     init {
+        val keyguard = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        isDeviceLocked = keyguard?.isKeyguardLocked == true
+        if (isDeviceLocked && preferences.settings.value.lockScreenEnabled) {
+            activeEvents["lock"] = IslandEvent.LockState(isLocked = true, justUnlocked = false)
+            _state.value = _state.value.copy(
+                mode = IslandMode.MINI,
+                primaryEvent = activeEvents["lock"],
+                isDeviceLocked = true
+            )
+        }
+
         scope.launch {
-            var lastMusicEnabled = preferences.settings.value.musicEnabled
+            var lastSettings = preferences.settings.value
             preferences.settings.collect { settings ->
-                if (lastMusicEnabled != settings.musicEnabled) {
-                    lastMusicEnabled = settings.musicEnabled
-                    if (!settings.musicEnabled) {
-                        dismissEvent("music")
-                    } else {
-                        mediaRepository.startObserving()
+                if (lastSettings.musicEnabled != settings.musicEnabled) {
+                    if (!settings.musicEnabled) dismissEvent("music") else mediaRepository.startObserving()
+                }
+                if (lastSettings.lockScreenEnabled != settings.lockScreenEnabled) {
+                    if (!settings.lockScreenEnabled) dismissEvent("lock")
+                }
+                if (lastSettings.screenRecordingEnabled != settings.screenRecordingEnabled) {
+                    if (!settings.screenRecordingEnabled) {
+                        screenRecordingActive = false
+                        dismissEvent("screen_recording")
                     }
                 }
+                if (lastSettings.privacyIndicatorsEnabled != settings.privacyIndicatorsEnabled) {
+                    if (!settings.privacyIndicatorsEnabled) {
+                        dismissEvent("privacy")
+                    } else {
+                        syncPrivacyState()
+                    }
+                }
+                lastSettings = settings
             }
         }
     }
@@ -113,14 +145,24 @@ class IslandStateManager private constructor(private val appContext: Context) {
         )
     }
 
+    val privacyMonitor: PrivacyMonitor by lazy {
+        PrivacyMonitor(appContext) { cam, mic ->
+            cameraActive = cam
+            micActive = mic
+            syncPrivacyState()
+        }
+    }
+
     fun startSystemIntegrations() {
         mediaRepository.startObserving()
         callMonitor.startMonitoring()
+        privacyMonitor.startMonitoring()
     }
 
     fun stopSystemIntegrations() {
         mediaRepository.stopObserving()
         callMonitor.stopMonitoring()
+        privacyMonitor.stopMonitoring()
     }
 
     fun onMediaNotificationToken(
@@ -143,6 +185,132 @@ class IslandStateManager private constructor(private val appContext: Context) {
 
     fun onMediaNotificationRemoved(token: MediaSession.Token?, packageName: String) {
         mediaRepository.onMediaNotificationRemoved(token, packageName)
+    }
+
+    fun onDeviceLockStateChanged(locked: Boolean) {
+        val wasLocked = isDeviceLocked
+        isDeviceLocked = locked
+        val settings = preferences.settings.value
+
+        if (!settings.lockScreenEnabled) {
+            refreshStateSnapshot()
+            return
+        }
+
+        if (locked) {
+            temporaryDismissJobs.remove("lock")?.cancel()
+            postEvent(
+                event = IslandEvent.LockState(isLocked = true, justUnlocked = false),
+                autoExpand = false,
+                triggerHaptic = false
+            )
+        } else if (wasLocked) {
+            postEvent(
+                event = IslandEvent.LockState(isLocked = false, justUnlocked = true),
+                autoExpand = false,
+                temporaryDurationMs = 1700L,
+                triggerHaptic = false
+            )
+        } else {
+            dismissEvent("lock")
+        }
+    }
+
+    fun onScreenRecordingStarted(startTimeMs: Long = System.currentTimeMillis(), isSystemRecorder: Boolean = false) {
+        val settings = preferences.settings.value
+        if (!settings.screenRecordingEnabled) return
+        screenRecordingActive = true
+
+        postEvent(
+            event = IslandEvent.ScreenRecording(
+                isRecording = true,
+                isCompleted = false,
+                isSystemRecorder = isSystemRecorder,
+                startTimeMs = startTimeMs,
+                durationSeconds = 0
+            ),
+            autoExpand = true,
+            triggerHaptic = true
+        )
+    }
+
+    fun onScreenRecordingStopped(durationSeconds: Int? = null) {
+        if (!screenRecordingActive && activeEvents["screen_recording"] == null) return
+        val existing = activeEvents["screen_recording"] as? IslandEvent.ScreenRecording
+        val finalDuration = durationSeconds ?: existing?.let {
+            if (it.startTimeMs > 0L) ((System.currentTimeMillis() - it.startTimeMs) / 1000L).toInt().coerceAtLeast(0)
+            else it.durationSeconds
+        } ?: 0
+
+        screenRecordingActive = false
+
+        if (!preferences.settings.value.screenRecordingEnabled) {
+            dismissEvent("screen_recording")
+            return
+        }
+
+        postEvent(
+            event = IslandEvent.ScreenRecording(
+                isRecording = false,
+                isCompleted = true,
+                isSystemRecorder = existing?.isSystemRecorder == true,
+                startTimeMs = 0L,
+                durationSeconds = finalDuration
+            ),
+            autoExpand = false,
+            temporaryDurationMs = 2400L,
+            triggerHaptic = false
+        )
+    }
+
+    fun stopScreenRecording() {
+        val existing = activeEvents["screen_recording"] as? IslandEvent.ScreenRecording
+        if (existing?.isSystemRecorder == true) {
+            collapseIsland()
+            return
+        }
+        ScreenRecordService.stop(appContext)
+    }
+
+    private fun syncPrivacyState() {
+        val settings = preferences.settings.value
+        val showSensors = settings.privacyIndicatorsEnabled && (cameraActive || micActive)
+
+        if (showSensors) {
+            activeEvents["privacy"] = IslandEvent.PrivacyActivity(
+                cameraActive = cameraActive,
+                micActive = micActive
+            )
+        } else {
+            activeEvents.remove("privacy")
+        }
+
+        val primary = getTopPriorityEvent()
+        val secondary = getSecondaryEvent(primary)
+        val currentMode = _state.value.mode
+        val targetMode = when {
+            currentMode == IslandMode.EXPANDED && primary != null -> IslandMode.EXPANDED
+            secondary != null && primary != null -> IslandMode.SPLIT
+            primary != null -> IslandMode.MINI
+            else -> IslandMode.IDLE
+        }
+
+        _state.value = IslandState(
+            mode = targetMode,
+            primaryEvent = primary,
+            secondaryEvent = secondary,
+            privacyIndicators = currentPrivacyIndicators(settings),
+            isDeviceLocked = isDeviceLocked,
+            lastUpdated = System.currentTimeMillis()
+        )
+    }
+
+    private fun currentPrivacyIndicators(settings: IslandSettings): PrivacyIndicators {
+        return PrivacyIndicators(
+            cameraActive = settings.privacyIndicatorsEnabled && cameraActive,
+            micActive = settings.privacyIndicatorsEnabled && micActive,
+            screenRecordingActive = settings.screenRecordingEnabled && screenRecordingActive
+        )
     }
 
     fun postNotificationIfUnique(
@@ -203,6 +371,8 @@ class IslandStateManager private constructor(private val appContext: Context) {
             mode = targetMode,
             primaryEvent = primary,
             secondaryEvent = secondary,
+            privacyIndicators = currentPrivacyIndicators(settings),
+            isDeviceLocked = isDeviceLocked,
             lastUpdated = System.currentTimeMillis()
         )
 
@@ -259,6 +429,13 @@ class IslandStateManager private constructor(private val appContext: Context) {
     fun dismissCurrentOrEvent(eventId: String? = null) {
         val idToDismiss = eventId ?: _state.value.primaryEvent?.id
         if (idToDismiss != null) {
+            // Do not allow dismissing active hardware privacy or active screen recording via swipe
+            if (idToDismiss == "privacy" ||
+                (idToDismiss == "screen_recording" && screenRecordingActive)
+            ) {
+                collapseIsland()
+                return
+            }
             dismissEvent(idToDismiss)
         } else {
             collapseIsland()
@@ -282,6 +459,8 @@ class IslandStateManager private constructor(private val appContext: Context) {
             mode = targetMode,
             primaryEvent = primary,
             secondaryEvent = secondary,
+            privacyIndicators = currentPrivacyIndicators(preferences.settings.value),
+            isDeviceLocked = isDeviceLocked,
             lastUpdated = System.currentTimeMillis()
         )
         updateTickers()
@@ -294,7 +473,11 @@ class IslandStateManager private constructor(private val appContext: Context) {
         timerTickerJob?.cancel()
         callTickerJob?.cancel()
         musicTickerJob?.cancel()
+        screenRecordTickerJob?.cancel()
         autoCollapseJob?.cancel()
+        cameraActive = false
+        micActive = false
+        screenRecordingActive = false
         _state.value = IslandState(mode = IslandMode.IDLE)
     }
 
@@ -325,7 +508,16 @@ class IslandStateManager private constructor(private val appContext: Context) {
     }
 
     fun seekTo(positionMs: Long) {
-        mediaRepository.seekTo(positionMs)
+        if (mediaRepository.seekTo(positionMs)) {
+            val current = activeEvents["music"] as? IslandEvent.Music
+            if (current != null) {
+                activeEvents["music"] = current.copy(
+                    progressMs = positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(1L)),
+                    lastPositionUpdateMs = SystemClock.elapsedRealtime()
+                )
+                refreshStateSnapshot()
+            }
+        }
         scheduleAutoCollapse(preferences.settings.value.autoCollapseSeconds * 1000L)
     }
 
@@ -419,6 +611,17 @@ class IslandStateManager private constructor(private val appContext: Context) {
             musicTickerJob?.cancel()
             musicTickerJob = null
         }
+
+        // 4. Screen recording timer ticker
+        val recording = activeEvents["screen_recording"] as? IslandEvent.ScreenRecording
+        if (recording != null && recording.isRecording && recording.startTimeMs > 0L) {
+            if (screenRecordTickerJob?.isActive != true) {
+                startScreenRecordTicker()
+            }
+        } else {
+            screenRecordTickerJob?.cancel()
+            screenRecordTickerJob = null
+        }
     }
 
     private fun startTimerTicker() {
@@ -478,11 +681,32 @@ class IslandStateManager private constructor(private val appContext: Context) {
         }
     }
 
+    private fun startScreenRecordTicker() {
+        screenRecordTickerJob?.cancel()
+        screenRecordTickerJob = scope.launch {
+            while (true) {
+                delay(1000L)
+                val current = activeEvents["screen_recording"] as? IslandEvent.ScreenRecording ?: break
+                if (!current.isRecording || current.startTimeMs <= 0L) break
+
+                val elapsed = ((System.currentTimeMillis() - current.startTimeMs) / 1000L).toInt().coerceAtLeast(0)
+                val updated = current.copy(durationSeconds = elapsed)
+                activeEvents["screen_recording"] = updated
+                refreshStateSnapshot()
+            }
+        }
+    }
+
     private fun refreshStateSnapshot() {
         val current = _state.value
         val primary = current.primaryEvent?.let { activeEvents[it.id] }
         val secondary = current.secondaryEvent?.let { activeEvents[it.id] }
-        _state.value = current.copy(primaryEvent = primary, secondaryEvent = secondary)
+        _state.value = current.copy(
+            primaryEvent = primary,
+            secondaryEvent = secondary,
+            privacyIndicators = currentPrivacyIndicators(preferences.settings.value),
+            isDeviceLocked = isDeviceLocked
+        )
     }
 
     private fun scheduleAutoCollapse(delayMs: Long) {
@@ -498,8 +722,9 @@ class IslandStateManager private constructor(private val appContext: Context) {
 
     private fun getSecondaryEvent(primary: IslandEvent?): IslandEvent? {
         if (primary == null) return null
+        // Never show generic privacy indicator as split secondary if it's already shown as embedded dot
         return activeEvents.values
-            .filter { it.id != primary.id }
+            .filter { it.id != primary.id && it !is IslandEvent.PrivacyActivity }
             .maxByOrNull { it.priority }
     }
 
@@ -509,6 +734,9 @@ class IslandStateManager private constructor(private val appContext: Context) {
             is IslandEvent.Charging -> settings.chargingEnabled
             is IslandEvent.Notification -> settings.notificationsEnabled
             is IslandEvent.IncomingCall -> settings.callsEnabled
+            is IslandEvent.ScreenRecording -> settings.screenRecordingEnabled
+            is IslandEvent.LockState -> settings.lockScreenEnabled
+            is IslandEvent.PrivacyActivity -> settings.privacyIndicatorsEnabled
             is IslandEvent.Timer, is IslandEvent.Stopwatch -> settings.timerEnabled
             is IslandEvent.Volume -> settings.volumeEnabled
             is IslandEvent.Connectivity -> settings.bluetoothEnabled

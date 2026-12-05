@@ -10,7 +10,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,8 +34,12 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -41,8 +48,10 @@ import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,13 +63,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.manager.IslandStateManager
@@ -123,6 +135,11 @@ private fun MiniIslandContent(
     settings: IslandSettings,
     modifier: Modifier = Modifier
 ) {
+    if (event is IslandEvent.LockState) {
+        MiniLockView(event = event, modifier = modifier)
+        return
+    }
+
     Row(
         modifier = modifier
             .fillMaxSize()
@@ -179,6 +196,62 @@ private fun MiniIslandContent(
                         modifier = Modifier.padding(start = 8.dp)
                     )
                 }
+            }
+
+            is IslandEvent.ScreenRecording -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (event.isRecording) {
+                        RecordingPulseDot(dotSize = 8.dp)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Saved",
+                            tint = AppleGreen,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (event.isRecording) "REC" else "Saved",
+                        color = if (event.isRecording) AppleRed else AppleGreen,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Text(
+                    text = formatDuration(event.durationSeconds),
+                    color = if (event.isRecording) AppleRed else IslandTextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            is IslandEvent.PrivacyActivity -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(AppleGreen)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            event.cameraActive && event.micActive -> "Cam & Mic"
+                            event.cameraActive -> "Camera"
+                            else -> "Mic"
+                        },
+                        color = AppleGreen,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Icon(
+                    imageVector = if (event.cameraActive) Icons.Default.Videocam else Icons.Default.Mic,
+                    contentDescription = "Active sensor",
+                    tint = AppleGreen,
+                    modifier = Modifier.size(14.dp)
+                )
             }
 
             is IslandEvent.Charging -> {
@@ -357,6 +430,31 @@ private fun MiniIslandContent(
     }
 }
 
+// Centered Apple-style integrated lock/unlock icon
+@Composable
+private fun MiniLockView(event: IslandEvent.LockState, modifier: Modifier = Modifier) {
+    val iconScale by animateFloatAsState(
+        targetValue = if (event.isLocked) 1.0f else 1.12f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 400f),
+        label = "lock_icon_scale"
+    )
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("mini_lock_view"),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (event.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+            contentDescription = if (event.isLocked) "Device Locked" else "Device Unlocked",
+            tint = if (event.isLocked) IslandTextPrimary else AppleGreen,
+            modifier = Modifier
+                .size(17.dp)
+                .scale(iconScale)
+        )
+    }
+}
+
 // ---------------- EXPANDED MODE CONTENT ----------------
 
 @Composable
@@ -371,7 +469,9 @@ private fun ExpandedIslandContent(
         is IslandEvent.Charging,
         is IslandEvent.Volume,
         is IslandEvent.Connectivity,
-        is IslandEvent.Ringer -> 14.dp
+        is IslandEvent.Ringer,
+        is IslandEvent.LockState,
+        is IslandEvent.PrivacyActivity -> 14.dp
         else -> 16.dp
     }
 
@@ -383,6 +483,9 @@ private fun ExpandedIslandContent(
     ) {
         when (event) {
             is IslandEvent.Music -> ExpandedMusicView(event = event, settings = settings)
+            is IslandEvent.ScreenRecording -> ExpandedScreenRecordingView(event = event, onCollapse = onCollapse)
+            is IslandEvent.LockState -> ExpandedLockView(event = event)
+            is IslandEvent.PrivacyActivity -> ExpandedPrivacyView(event = event)
             is IslandEvent.Charging -> ExpandedChargingView(event = event)
             is IslandEvent.Notification -> ExpandedNotificationView(event = event, onDismiss = onDismiss)
             is IslandEvent.IncomingCall -> ExpandedCallView(event = event, onCollapse = onCollapse)
@@ -395,7 +498,7 @@ private fun ExpandedIslandContent(
     }
 }
 
-// 1. Music Expanded (Apple Music Dynamic Island Layout)
+// 1. Music Expanded (Apple Music Dynamic Island Layout + Interactive Scrubber)
 @Composable
 private fun ExpandedMusicView(event: IslandEvent.Music, settings: IslandSettings) {
     val context = LocalContext.current
@@ -483,25 +586,49 @@ private fun ExpandedMusicView(event: IslandEvent.Music, settings: IslandSettings
             }
         }
 
-        // Middle Row: Clean Apple-style Scrubber & Timestamps
+        // Middle Row: Interactive Apple-style Scrubber & Timestamps
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(Color(0xFF3A3A3C))
+                    .height(14.dp)
+                    .pointerInput(event.durationMs) {
+                        if (event.durationMs > 0L) {
+                            detectTapGestures { offset ->
+                                val fraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                stateManager.seekTo((event.durationMs * fraction).toLong())
+                            }
+                        }
+                    }
+                    .pointerInput(event.durationMs) {
+                        if (event.durationMs > 0L) {
+                            detectHorizontalDragGestures { change, _ ->
+                                change.consume()
+                                val fraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                stateManager.seekTo((event.durationMs * fraction).toLong())
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(animatedProgress)
-                        .fillMaxHeight()
+                        .fillMaxWidth()
+                        .height(4.dp)
                         .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.85f))
-                )
+                        .background(Color(0xFF3A3A3C))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(animatedProgress)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.85f))
+                    )
+                }
             }
             if (event.durationMs > 0L) {
-                Spacer(modifier = Modifier.height(5.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -571,6 +698,243 @@ private fun ExpandedMusicView(event: IslandEvent.Music, settings: IslandSettings
                 )
             }
         }
+    }
+}
+
+// Screen Recording Expanded (Apple-style pulsing red indicator, live timer & Stop button)
+@Composable
+private fun ExpandedScreenRecordingView(
+    event: IslandEvent.ScreenRecording,
+    onCollapse: () -> Unit
+) {
+    val stateManager = IslandStateManager.getInstance(LocalContext.current)
+
+    Row(
+        modifier = Modifier.fillMaxSize(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+        ) {
+            if (event.isRecording) {
+                RecordingPulseDot(dotSize = 14.dp, haloSize = 36.dp)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(AppleGreen.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "Recording saved",
+                        tint = AppleGreen,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column {
+                Text(
+                    text = when {
+                        event.isCompleted -> "Recording Saved"
+                        event.isSystemRecorder -> "System Recording"
+                        else -> "Screen Recording"
+                    },
+                    color = IslandTextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = if (event.isRecording) {
+                        "Capturing • ${formatDuration(event.durationSeconds)}"
+                    } else {
+                        "Duration • ${formatDuration(event.durationSeconds)}"
+                    },
+                    color = if (event.isRecording) AppleRed else AppleGreen,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
+        if (event.isRecording && !event.isSystemRecorder) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(AppleRed)
+                    .clickable { stateManager.stopScreenRecording() }
+                    .testTag("island_screen_record_stop"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Stop,
+                    contentDescription = "Stop recording",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        } else if (event.isCompleted) {
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(IslandInnerSurface)
+                    .clickable { onCollapse() }
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Done",
+                    color = IslandTextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecordingPulseDot(
+    dotSize: Dp,
+    haloSize: Dp = dotSize * 2f
+) {
+    val pulseTransition = rememberInfiniteTransition(label = "recording_pulse")
+    val haloScale by pulseTransition.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "halo_scale"
+    )
+    val dotAlpha by pulseTransition.animateFloat(
+        initialValue = 0.68f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot_alpha"
+    )
+
+    Box(
+        modifier = Modifier.size(haloSize),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(haloSize)
+                .scale(haloScale)
+                .clip(CircleShape)
+                .background(AppleRed.copy(alpha = 0.24f))
+        )
+        Box(
+            modifier = Modifier
+                .size(dotSize)
+                .clip(CircleShape)
+                .alpha(dotAlpha)
+                .background(AppleRed)
+        )
+    }
+}
+
+// Lock State Expanded
+@Composable
+private fun ExpandedLockView(event: IslandEvent.LockState) {
+    Row(
+        modifier = Modifier.fillMaxSize(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(CircleShape)
+                .background((if (event.isLocked) IslandTextSecondary else AppleGreen).copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (event.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                contentDescription = null,
+                tint = if (event.isLocked) IslandTextPrimary else AppleGreen,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column {
+            Text(
+                text = if (event.isLocked) "Device Locked" else "Unlocked",
+                color = IslandTextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = if (event.isLocked) "Waiting for unlock" else "Access granted",
+                color = if (event.isLocked) IslandTextSecondary else AppleGreen,
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
+// Privacy Activity Expanded (Real Camera / Microphone sensor activity)
+@Composable
+private fun ExpandedPrivacyView(event: IslandEvent.PrivacyActivity) {
+    val label = when {
+        event.cameraActive && event.micActive -> "Camera & Microphone Active"
+        event.cameraActive -> "Camera Active"
+        else -> "Microphone Active"
+    }
+    Row(
+        modifier = Modifier.fillMaxSize(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(AppleGreen.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (event.cameraActive) Icons.Default.Videocam else Icons.Default.Mic,
+                    contentDescription = null,
+                    tint = AppleGreen,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = label,
+                    color = IslandTextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "An app is using device hardware",
+                    color = IslandTextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(AppleGreen)
+        )
     }
 }
 
@@ -730,11 +1094,24 @@ private fun ExpandedNotificationView(event: IslandEvent.Notification, onDismiss:
     }
 }
 
-// 4. Incoming Call Expanded (Real Call Status, Native Fallback when Restricted)
+// 4. Incoming Call Expanded (Real Call Status, Pulsing Ring, Native Fallback when Restricted)
 @Composable
 private fun ExpandedCallView(event: IslandEvent.IncomingCall, onCollapse: () -> Unit) {
     val context = LocalContext.current
     val stateManager = IslandStateManager.getInstance(context)
+
+    val incomingPulse = if (event.status == CallStatus.INCOMING) {
+        val transition = rememberInfiniteTransition(label = "call_ring_pulse")
+        transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(750, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "ring_alpha"
+        ).value
+    } else 1f
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -746,29 +1123,45 @@ private fun ExpandedCallView(event: IslandEvent.IncomingCall, onCollapse: () -> 
                 .clickable { stateManager.openCallScreen() },
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (event.callerPhoto != null) {
-                Image(
-                    bitmap = event.callerPhoto.asImageBitmap(),
-                    contentDescription = event.callerName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(IslandInnerSurface),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = event.callerName.firstOrNull()?.uppercase() ?: "C",
-                        color = IslandTextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .then(
+                        if (event.status == CallStatus.INCOMING) {
+                            Modifier.border(
+                                width = 2.dp,
+                                color = AppleGreen.copy(alpha = incomingPulse),
+                                shape = CircleShape
+                            )
+                        } else Modifier
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (event.callerPhoto != null) {
+                    Image(
+                        bitmap = event.callerPhoto.asImageBitmap(),
+                        contentDescription = event.callerName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(IslandInnerSurface),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = event.callerName.firstOrNull()?.uppercase() ?: "C",
+                            color = IslandTextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
 
@@ -801,6 +1194,17 @@ private fun ExpandedCallView(event: IslandEvent.IncomingCall, onCollapse: () -> 
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (event.status == CallStatus.ACTIVE) {
+                WaveformAnimation(
+                    isPlaying = true,
+                    barCount = 4,
+                    barWidth = 2.dp,
+                    barSpacing = 1.5.dp,
+                    maxHeight = 16.dp,
+                    barColor = AppleGreen
                 )
             }
         }

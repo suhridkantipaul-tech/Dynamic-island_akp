@@ -3,6 +3,7 @@ package com.example.model
 data class IslandSettings(
     val isOverlayEnabled: Boolean = false,
     val hideIdlePill: Boolean = false,
+    val keepVisibleInLandscape: Boolean = true,
     // Notch alignment & sizing
     val xOffsetDp: Int = 0,
     val yOffsetDp: Int = 10,
@@ -34,5 +35,9 @@ data class IslandSettings(
     val timerEnabled: Boolean = true,
     val volumeEnabled: Boolean = true,
     val bluetoothEnabled: Boolean = true,
-    val systemEventsEnabled: Boolean = true
+    val systemEventsEnabled: Boolean = true,
+    // Lock Screen, Screen Recording & Privacy Indicators
+    val lockScreenEnabled: Boolean = true,
+    val screenRecordingEnabled: Boolean = true,
+    val privacyIndicatorsEnabled: Boolean = true
 )

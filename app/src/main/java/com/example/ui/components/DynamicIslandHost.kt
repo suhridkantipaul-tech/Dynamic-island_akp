@@ -3,8 +3,13 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -19,6 +24,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Timer
@@ -38,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -49,12 +58,15 @@ import com.example.model.IslandEvent
 import com.example.model.IslandMode
 import com.example.model.IslandSettings
 import com.example.model.IslandState
+import com.example.model.PrivacyIndicators
 import com.example.ui.theme.AppleBlue
 import com.example.ui.theme.AppleGreen
 import com.example.ui.theme.AppleOrange
 import com.example.ui.theme.ApplePink
+import com.example.ui.theme.AppleRed
 import com.example.ui.theme.AppleTeal
 import com.example.ui.theme.IslandBlack
+import com.example.ui.theme.IslandTextPrimary
 
 @Composable
 fun DynamicIslandHost(
@@ -62,6 +74,7 @@ fun DynamicIslandHost(
     settings: IslandSettings,
     modifier: Modifier = Modifier,
     isOverlayMode: Boolean = false,
+    maxAvailableWidthDp: Int = 380,
     onExpand: () -> Unit = {},
     onCollapse: () -> Unit = {},
     onDismiss: () -> Unit = {}
@@ -88,19 +101,34 @@ fun DynamicIslandHost(
         }
     }
 
+    val showEmbeddedPrivacyDots = settings.privacyIndicatorsEnabled &&
+        state.privacyIndicators.hasAnyActive &&
+        state.primaryEvent !is IslandEvent.ScreenRecording &&
+        state.primaryEvent !is IslandEvent.PrivacyActivity
+
+    val privacyWidthBoost = if (showEmbeddedPrivacyDots && !isExpanded) 18 else 0
+    val safeMaxDp = maxAvailableWidthDp.coerceAtLeast(280)
+
     val targetWidth: Dp = when {
-        isExpanded -> settings.expandedWidthDp.dp
-        isSplit -> (settings.pillWidthDp + 34).dp
-        isMini -> (settings.pillWidthDp + 64).dp
-        else -> settings.pillWidthDp.dp
+        isExpanded -> settings.expandedWidthDp.coerceAtMost(safeMaxDp).dp
+        isSplit -> (settings.pillWidthDp + 38 + privacyWidthBoost).coerceAtMost(safeMaxDp - 44).dp
+        isMini -> when (state.primaryEvent) {
+            is IslandEvent.LockState -> (settings.pillWidthDp + 24 + privacyWidthBoost).coerceAtMost(safeMaxDp).dp
+            is IslandEvent.PrivacyActivity -> (settings.pillWidthDp + 34).coerceAtMost(safeMaxDp).dp
+            else -> (settings.pillWidthDp + 68 + privacyWidthBoost).coerceAtMost(safeMaxDp).dp
+        }
+        else -> (settings.pillWidthDp + privacyWidthBoost).coerceAtMost(safeMaxDp).dp
     }
 
     val targetHeight: Dp = when {
         isExpanded -> when (state.primaryEvent) {
-            is IslandEvent.Music -> 174.dp
-            is IslandEvent.IncomingCall -> 152.dp
+            is IslandEvent.Music -> 178.dp
+            is IslandEvent.IncomingCall -> 154.dp
             is IslandEvent.Notification -> 122.dp
+            is IslandEvent.ScreenRecording -> 108.dp
             is IslandEvent.Timer -> 96.dp
+            is IslandEvent.LockState,
+            is IslandEvent.PrivacyActivity,
             is IslandEvent.Charging,
             is IslandEvent.Volume,
             is IslandEvent.Connectivity,
@@ -115,7 +143,9 @@ fun DynamicIslandHost(
             is IslandEvent.Charging,
             is IslandEvent.Volume,
             is IslandEvent.Connectivity,
-            is IslandEvent.Ringer -> 40.dp
+            is IslandEvent.Ringer,
+            is IslandEvent.LockState,
+            is IslandEvent.PrivacyActivity -> 40.dp
             else -> 38.dp
         }
         else -> settings.cornerRadiusDp.dp
@@ -132,7 +162,7 @@ fun DynamicIslandHost(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        // Pure OLED Black Dynamic Island Pill
+        // Pure OLED Black Dynamic Island Pill (horizontal orientation locked regardless of rotation)
         Box(
             modifier = Modifier
                 .width(animatedWidth)
@@ -182,6 +212,19 @@ fun DynamicIslandHost(
                     onCollapse = onCollapse
                 )
             }
+
+            // Embedded Green (Camera/Mic) & Red (Screen Recording) Privacy Dots
+            if (showEmbeddedPrivacyDots) {
+                EmbeddedPrivacyDots(
+                    indicators = state.privacyIndicators,
+                    modifier = Modifier
+                        .align(if (isExpanded) Alignment.TopEnd else Alignment.CenterEnd)
+                        .padding(
+                            top = if (isExpanded) 12.dp else 0.dp,
+                            end = if (isExpanded) 14.dp else 10.dp
+                        )
+                )
+            }
         }
 
         // Secondary detached circular pill in Split mode
@@ -211,6 +254,52 @@ fun DynamicIslandHost(
 }
 
 @Composable
+private fun EmbeddedPrivacyDots(
+    indicators: PrivacyIndicators,
+    modifier: Modifier = Modifier
+) {
+    val pulseTransition = rememberInfiniteTransition(label = "privacy_dot_pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "privacy_alpha"
+    )
+
+    Row(
+        modifier = modifier.testTag("privacy_dots_indicator"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (indicators.screenRecordingActive) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .alpha(pulseAlpha)
+                    .background(AppleRed)
+                    .testTag("privacy_dot_red")
+            )
+        }
+        if (indicators.hasSensorActive) {
+            if (indicators.screenRecordingActive) {
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .alpha(pulseAlpha)
+                    .background(AppleGreen)
+                    .testTag("privacy_dot_green")
+            )
+        }
+    }
+}
+
+@Composable
 private fun SecondaryPillGlyph(event: IslandEvent?) {
     when (event) {
         is IslandEvent.Timer -> {
@@ -230,6 +319,22 @@ private fun SecondaryPillGlyph(event: IslandEvent?) {
                 barSpacing = 1.5.dp,
                 maxHeight = 12.dp,
                 barColor = ApplePink
+            )
+        }
+        is IslandEvent.ScreenRecording -> {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(if (event.isRecording) AppleRed else AppleGreen)
+            )
+        }
+        is IslandEvent.LockState -> {
+            Icon(
+                imageVector = if (event.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                contentDescription = if (event.isLocked) "Locked" else "Unlocked",
+                tint = if (event.isLocked) IslandTextPrimary else AppleGreen,
+                modifier = Modifier.size(14.dp)
             )
         }
         is IslandEvent.Charging -> {

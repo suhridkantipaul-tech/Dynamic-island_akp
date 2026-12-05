@@ -62,6 +62,30 @@ sealed interface IslandEvent {
         val isPrivateRedacted: Boolean = false
     ) : IslandEvent
 
+    data class ScreenRecording(
+        override val id: String = "screen_recording",
+        override val priority: Int = 92,
+        val isRecording: Boolean,
+        val isCompleted: Boolean = false,
+        val isSystemRecorder: Boolean = false,
+        val startTimeMs: Long = 0L,
+        val durationSeconds: Int = 0
+    ) : IslandEvent
+
+    data class LockState(
+        override val id: String = "lock",
+        override val priority: Int = 95,
+        val isLocked: Boolean,
+        val justUnlocked: Boolean = false
+    ) : IslandEvent
+
+    data class PrivacyActivity(
+        override val id: String = "privacy",
+        override val priority: Int = 40,
+        val cameraActive: Boolean = false,
+        val micActive: Boolean = false
+    ) : IslandEvent
+
     data class Timer(
         override val id: String = "timer",
         override val priority: Int = 60,

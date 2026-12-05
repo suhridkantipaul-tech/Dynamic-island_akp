@@ -9,16 +9,22 @@ import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
+import android.util.DisplayMetrics
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -77,8 +83,12 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
     private var systemReceiver: SystemEventReceiver? = null
     private var connectivityManager: ConnectivityManager? = null
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
+    private var displayManager: DisplayManager? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
     private var isFirstWifiCallback = true
+    private var currentDisplayWidthDp: Int = 390
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceJob = SupervisorJob()
     private val scope = CoroutineScope(Dispatchers.Main.immediate + serviceJob)
 
@@ -90,7 +100,16 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildForegroundNotification())
+        val notification = buildForegroundNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
@@ -99,8 +118,10 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
             return
         }
 
+        refreshDisplayMetricsSnapshot()
         initOverlayView()
         registerSystemReceivers()
+        registerDisplayListener()
         registerWifiCallback()
         IslandStateManager.getInstance(applicationContext).startSystemIntegrations()
         observeStateForWindowResize()
@@ -111,17 +132,41 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
             stopSelf()
             return START_NOT_STICKY
         }
+        // Prevent duplicate overlay windows if service start is re-triggered
         if (composeView == null) {
             initOverlayView()
+        } else {
+            syncWindowLayoutNow(forceUpdate = false)
         }
         return START_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        refreshDisplayMetricsSnapshot()
+        syncWindowLayoutNow(forceUpdate = true)
+    }
+
+    private fun refreshDisplayMetricsSnapshot() {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val widthPx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            windowManager.currentWindowMetrics.bounds.width()
+        } else {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(metrics)
+            metrics.widthPixels
+        }
+        currentDisplayWidthDp = (widthPx / density).toInt().coerceAtLeast(320)
+    }
+
+    private fun syncWindowLayoutNow(forceUpdate: Boolean = false) {
         val state = IslandStateManager.getInstance(applicationContext).state.value
         val settings = IslandPreferences.getInstance(applicationContext).settings.value
-        updateWindowLayout(state, settings, newConfig.orientation)
+        if (forceUpdate) {
+            lastAppliedLayoutSignature = null
+        }
+        updateWindowLayout(state, settings, resources.configuration.orientation)
     }
 
     private fun initOverlayView() {
@@ -141,13 +186,31 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
-        )
+        ).apply {
+            // Keep overlay fixed over cutout and ignore status bar / control panel / IME inset shifts
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                fitInsetsTypes = 0
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         layoutParams = params
 
         val view = ComposeView(this).apply {
             setViewTreeLifecycleOwner(this@DynamicIslandOverlayService)
             setViewTreeViewModelStoreOwner(this@DynamicIslandOverlayService)
             setViewTreeSavedStateRegistryOwner(this@DynamicIslandOverlayService)
+
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    syncWindowLayoutNow(forceUpdate = true)
+                }
+
+                override fun onViewDetachedFromWindow(v: View) = Unit
+            })
 
             setContent {
                 MyApplicationTheme {
@@ -162,6 +225,7 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
                             state = islandState,
                             settings = settings,
                             isOverlayMode = true,
+                            maxAvailableWidthDp = (currentDisplayWidthDp - 16).coerceAtLeast(280),
                             onExpand = {
                                 IslandStateManager.getInstance(applicationContext).expandIsland()
                             },
@@ -220,8 +284,16 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
         val view = composeView ?: return
         val density = resources.displayMetrics.density
 
-        val isIdleHidden = state.mode == IslandMode.IDLE &&
-            (settings.hideIdlePill || orientation == Configuration.ORIENTATION_LANDSCAPE)
+        val hasVisiblePrivacyDot = settings.privacyIndicatorsEnabled && state.privacyIndicators.hasAnyActive
+        val hiddenByLandscapePref = !settings.keepVisibleInLandscape &&
+            orientation == Configuration.ORIENTATION_LANDSCAPE &&
+            state.mode == IslandMode.IDLE &&
+            !hasVisiblePrivacyDot
+        val hiddenByIdlePref = state.mode == IslandMode.IDLE &&
+            !hasVisiblePrivacyDot &&
+            settings.hideIdlePill
+
+        val isIdleHidden = hiddenByIdlePref || hiddenByLandscapePref
 
         val targetVisibility: Int
         val targetFlags: Int
@@ -240,12 +312,17 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
             val isExpanded = state.mode == IslandMode.EXPANDED
             val isSplit = state.mode == IslandMode.SPLIT
 
+            val privacyExtraDp = if (hasVisiblePrivacyDot) 22 else 0
+            val safeMaxWidthDp = (currentDisplayWidthDp - 8).coerceAtLeast(280)
+            val clampedExpandedWidth = settings.expandedWidthDp.coerceAtMost(safeMaxWidthDp - 16)
+
+            // Maintain horizontal portrait-style proportions in both portrait and landscape
             val widthDp = when {
-                isExpanded -> settings.expandedWidthDp + 16
-                isSplit -> settings.pillWidthDp + 110
-                state.mode == IslandMode.MINI -> settings.pillWidthDp + 84
-                else -> settings.pillWidthDp + 8
-            }
+                isExpanded -> clampedExpandedWidth + 16
+                isSplit -> settings.pillWidthDp + 114 + privacyExtraDp
+                state.mode == IslandMode.MINI -> settings.pillWidthDp + 96 + privacyExtraDp
+                else -> settings.pillWidthDp + 10 + privacyExtraDp
+            }.coerceAtMost(safeMaxWidthDp)
 
             val heightDp = when {
                 isExpanded -> 220
@@ -256,8 +333,14 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
             targetHeight = (heightDp * density).toInt()
         }
 
-        val targetX = (settings.xOffsetDp * density).toInt()
-        val targetY = (settings.yOffsetDp * density).toInt()
+        // Clamp offsets so rotation never pushes the pill off-screen or sideways out of view
+        val maxAbsX = ((currentDisplayWidthDp / 2) - 48).coerceAtLeast(40)
+        val clampedX = settings.xOffsetDp.coerceIn(-maxAbsX, maxAbsX)
+        val clampedY = settings.yOffsetDp.coerceIn(0, 80)
+
+        val targetX = (clampedX * density).toInt()
+        val targetY = (clampedY * density).toInt()
+        // Keep Island anchored horizontally at the top center (or calibrated corner) regardless of device rotation
         val targetGravity = when (settings.notchPosition) {
             "Left" -> Gravity.TOP or Gravity.START
             "Right" -> Gravity.TOP or Gravity.END
@@ -295,18 +378,41 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
         }
     }
 
+    private fun registerDisplayListener() {
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return
+        displayManager = dm
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) {
+                    refreshDisplayMetricsSnapshot()
+                    syncWindowLayoutNow(forceUpdate = false)
+                }
+            }
+        }
+        displayListener = listener
+        dm.registerDisplayListener(listener, mainHandler)
+    }
+
     private fun registerSystemReceivers() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(SystemEventReceiver.VOLUME_CHANGED_ACTION)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(AudioManager.ACTION_HEADSET_PLUG)
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
         }
-        val receiver = SystemEventReceiver()
+        val receiver = SystemEventReceiver {
+            refreshDisplayMetricsSnapshot()
+            syncWindowLayoutNow(forceUpdate = false)
+        }
         systemReceiver = receiver
         ContextCompat.registerReceiver(
             this,
@@ -391,6 +497,14 @@ class DynamicIslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwn
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         appViewModelStore.clear()
+
+        displayListener?.let {
+            try {
+                displayManager?.unregisterDisplayListener(it)
+            } catch (_: Exception) {
+            }
+        }
+        displayListener = null
 
         systemReceiver?.let {
             try {

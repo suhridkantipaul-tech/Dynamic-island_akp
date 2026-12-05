@@ -16,20 +16,24 @@ import com.example.model.IslandEvent
 
 class DynamicIslandNotificationService : NotificationListenerService() {
 
+    private var activeSystemRecorderNotifKey: String? = null
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         val stateManager = IslandStateManager.getInstance(applicationContext)
         stateManager.startSystemIntegrations()
 
-        // Seed any active media notification metadata/artwork fallbacks on bind
         val settings = IslandPreferences.getInstance(applicationContext).settings.value
-        if (settings.musicEnabled) {
-            try {
-                activeNotifications?.forEach { sbn ->
+        try {
+            activeNotifications?.forEach { sbn ->
+                if (settings.musicEnabled) {
                     forwardMediaNotificationIfPresent(sbn, stateManager)
                 }
-            } catch (_: Exception) {
+                if (settings.screenRecordingEnabled) {
+                    checkSystemScreenRecorderNotification(sbn, stateManager)
+                }
             }
+        } catch (_: Exception) {
         }
     }
 
@@ -83,7 +87,12 @@ class DynamicIslandNotificationService : NotificationListenerService() {
             return
         }
 
-        // 3. Standard Incoming Notifications
+        // 3. Detect system screen recording notifications (HyperOS / MIUI / AOSP SystemUI)
+        if (settings.screenRecordingEnabled && checkSystemScreenRecorderNotification(sbn, stateManager)) {
+            return
+        }
+
+        // 4. Standard Incoming Notifications
         if (!settings.notificationsEnabled) return
 
         // Filter out ongoing background services and group summaries
@@ -138,6 +147,13 @@ class DynamicIslandNotificationService : NotificationListenerService() {
         stateManager.callMonitor.onCallNotificationRemoved(sbn.key)
         stateManager.dismissEvent("notif_${sbn.key.hashCode()}")
 
+        if (activeSystemRecorderNotifKey == sbn.key) {
+            activeSystemRecorderNotifKey = null
+            if (!ScreenRecordService.isServiceRecording) {
+                stateManager.onScreenRecordingStopped()
+            }
+        }
+
         val notification = sbn.notification
         val mediaToken = notification?.let { extractMediaToken(it) }
         val isMediaStyle = notification?.extras?.getString(Notification.EXTRA_TEMPLATE)
@@ -145,6 +161,45 @@ class DynamicIslandNotificationService : NotificationListenerService() {
         if (mediaToken != null || isMediaStyle) {
             stateManager.onMediaNotificationRemoved(mediaToken, sbn.packageName ?: "")
         }
+    }
+
+    private fun checkSystemScreenRecorderNotification(
+        sbn: StatusBarNotification,
+        stateManager: IslandStateManager
+    ): Boolean {
+        if (ScreenRecordService.isServiceRecording) return false
+        val pkg = sbn.packageName ?: return false
+        val isSystemRecorderPkg = pkg == "com.miui.screenrecorder" ||
+            pkg == "com.android.systemui" ||
+            pkg.contains("screenrecorder", ignoreCase = true)
+        if (!isSystemRecorderPkg || !sbn.isOngoing) return false
+
+        val extras = sbn.notification?.extras ?: return false
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.lowercase() ?: ""
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.lowercase() ?: ""
+        val channelId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            sbn.notification?.channelId?.lowercase() ?: ""
+        } else ""
+
+        val looksLikeRecording = pkg == "com.miui.screenrecorder" ||
+            channelId.contains("screen_record") ||
+            channelId.contains("screenrecord") ||
+            title.contains("recording screen") ||
+            title.contains("screen recording") ||
+            text.contains("recording screen") ||
+            text.contains("tap to stop")
+
+        if (looksLikeRecording && !title.contains("saved") && !text.contains("saved")) {
+            if (activeSystemRecorderNotifKey != sbn.key) {
+                activeSystemRecorderNotifKey = sbn.key
+                stateManager.onScreenRecordingStarted(
+                    startTimeMs = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    isSystemRecorder = true
+                )
+            }
+            return true
+        }
+        return false
     }
 
     private fun forwardMediaNotificationIfPresent(

@@ -1,5 +1,6 @@
 package com.example.receiver
 
+import android.app.KeyguardManager
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -15,7 +16,9 @@ import com.example.model.IslandEvent
 import com.example.model.RingerMode
 import com.example.service.DynamicIslandOverlayService
 
-class SystemEventReceiver : BroadcastReceiver() {
+class SystemEventReceiver(
+    private val onWindowSyncRequested: (() -> Unit)? = null
+) : BroadcastReceiver() {
 
     private var lastIsCharging: Boolean? = null
     private var lastIsFull: Boolean? = null
@@ -27,6 +30,22 @@ class SystemEventReceiver : BroadcastReceiver() {
         val settings = IslandPreferences.getInstance(context).settings.value
 
         when (action) {
+            Intent.ACTION_SCREEN_OFF -> {
+                manager.onDeviceLockStateChanged(locked = true)
+                onWindowSyncRequested?.invoke()
+            }
+
+            Intent.ACTION_SCREEN_ON -> {
+                val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                val locked = keyguard?.isKeyguardLocked == true
+                manager.onDeviceLockStateChanged(locked = locked)
+                onWindowSyncRequested?.invoke()
+            }
+
+            Intent.ACTION_USER_PRESENT -> {
+                manager.onDeviceLockStateChanged(locked = false)
+                onWindowSyncRequested?.invoke()
+            }
             Intent.ACTION_BATTERY_CHANGED -> {
                 val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                 val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
